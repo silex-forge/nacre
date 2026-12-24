@@ -72,8 +72,9 @@ pub(crate) fn exec(command: LaunchRequest) -> std::io::Error {
 
 /// Compose la commande de `std::process` qui lance le processus.
 fn compose_std_command(command: LaunchRequest) -> std::io::Result<Command> {
-    // `argv0` n'est pas transmis : Silex donne le nom du programme.
     let mut cmd = Command::new(command.program);
+    // Le premier argument (`exec -a`) : Pyrite 0027.
+    std::os::silex::process::CommandExt::arg0(&mut cmd, command.argv0);
     cmd.args(command.args);
     cmd.current_dir(command.working_dir);
     cmd.env_clear();

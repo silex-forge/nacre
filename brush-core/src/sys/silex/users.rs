@@ -32,8 +32,11 @@ pub(crate) fn get_current_user_home_dir() -> Option<PathBuf> {
     std::env::home_dir()
 }
 
-pub(crate) const fn get_current_user_default_shell() -> Option<PathBuf> {
-    None
+/// Le shell de l'utilisateur : brush, par son nom dans l'image de démarrage
+/// (Silex n'a pas de `/bin`) ; `$SHELL -c …` le retrouve là.
+#[allow(clippy::unnecessary_wraps, reason = "même signature qu'ailleurs")]
+pub(crate) fn get_current_user_default_shell() -> Option<PathBuf> {
+    Some(PathBuf::from("brush"))
 }
 
 pub(crate) const fn is_root() -> bool {

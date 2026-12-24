@@ -398,6 +398,7 @@ pub(crate) fn init_well_known_vars(
         "dragonfly" => "dragonfly",
         "solaris" | "illumos" => "solaris",
         "windows" => "windows",
+        "silex" => "silex",
         _ => "unknown",
     };
     shell
