@@ -18,7 +18,9 @@
 //!   suivantes le rejoignent tant qu'un de ses membres vit ; quand le
 //!   dernier finit, le shell reprend le premier plan (il peut lire : `while
 //!   read l; do cmd; done`), et une commande suivante ouvre un groupe neuf ;
-//!   à la fin du pipeline, sur tout chemin (garde), le shell reprend le
+//!   à la fin du pipeline, sur erreur comme sur abandon (garde ; une
+//!   panique, `panic = "abort"`, tue le shell, et le terminal raccroche
+//!   la session), le shell reprend le
 //!   premier plan et le terminal rend les places de ses groupes
 //!   (`tty::end_job`). `^C` va à ce groupe seul, qui en décide (un shell
 //!   imbriqué l'ignore, comme sous POSIX). Un enfant qui n'entend pas les
@@ -84,52 +86,7 @@ pub fn id() -> u32 {
 pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // `kill_on_drop` (faux pour un shell ordinaire) n'est pas tenu : la
     // commande survit au shell qui l'abandonne.
-    let process_group = command.process_group;
-    let mut cmd = compose_std_command(command)?;
-    let placement = placement_for(process_group);
-    // Pris dès la réservation : un lancement refusé, une attente abandonnée
-    // rendent aussi ce qui était compté.
-    let mut departure = match &placement {
-        Placement::Front(front, launch) if *launch != Launch::NewBehind => {
-            Leaving::Front(Arc::clone(front))
-        }
-        Placement::Front(..) | Placement::Behind => Leaving::Alone(None),
-        Placement::Job(_) | Placement::Shell => Leaving::Nothing,
-    };
-    match &placement {
-        Placement::Shell => {}
-        Placement::Behind => {
-            cmd.tty_new_group();
-        }
-        Placement::Front(_, launch) => {
-            // Le groupe vivant du premier plan, ou un neuf ; dans les deux
-            // cas au premier plan avant de démarrer (rejoindre le groupe qui
-            // l'a déjà ne change rien, un groupe oublié entre-temps est
-            // remplacé et doit le prendre). Fermé : un groupe neuf, sans
-            // premier plan.
-            match launch {
-                Launch::Join(group) => cmd.tty_group_or_new(*group),
-                Launch::NewInFront | Launch::NewBehind => cmd.tty_new_group(),
-            };
-            if *launch != Launch::NewBehind {
-                cmd.tty_foreground();
-            }
-        }
-        Placement::Job(job) => {
-            let tty = terminal_group(*job);
-            match tty {
-                Some(group) => cmd.tty_group_or_new(group),
-                None => cmd.tty_new_group(),
-            };
-            // `fg` tapé avant le premier processus, ou un groupe remplacé
-            // alors qu'il était au premier plan.
-            let front = takes_foreground(*job)
-                || (tty.is_some() && std::os::silex::tty::foreground().ok().flatten() == tty);
-            if front {
-                cmd.tty_foreground();
-            }
-        }
-    }
+    let (mut cmd, placement, mut departure) = place(command)?;
     let mut child = cmd.spawn()?;
     let pid = ProcessId::try_from(child.id()).ok();
     let tty = child.tty_group();
@@ -201,6 +158,58 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         }))
     };
     Ok(ChildProcess::from_future(exited).native_child(pid, pgid))
+}
+
+/// Compose la commande et la place au terminal (voir [`placement_for`]),
+/// avec le départ qu'elle rendra.
+fn place(command: LaunchRequest) -> std::io::Result<(Command, Placement, Leaving)> {
+    let process_group = command.process_group;
+    let mut cmd = compose_std_command(command)?;
+    let placement = placement_for(process_group);
+    // Pris dès la réservation : un lancement refusé, une attente abandonnée
+    // rendent aussi ce qui était compté.
+    let departure = match &placement {
+        Placement::Front(front, launch) if *launch != Launch::NewBehind => {
+            Leaving::Front(Arc::clone(front))
+        }
+        Placement::Front(..) | Placement::Behind => Leaving::Alone(None),
+        Placement::Job(_) | Placement::Shell => Leaving::Nothing,
+    };
+    match &placement {
+        Placement::Shell => {}
+        Placement::Behind => {
+            cmd.tty_new_group();
+        }
+        Placement::Front(_, launch) => {
+            // Le groupe vivant du premier plan, ou un neuf ; dans les deux
+            // cas au premier plan avant de démarrer (rejoindre le groupe qui
+            // l'a déjà ne change rien, un groupe oublié entre-temps est
+            // remplacé et doit le prendre). Fermé : un groupe neuf, sans
+            // premier plan.
+            match launch {
+                Launch::Join(group) => cmd.tty_group_or_new(*group),
+                Launch::NewInFront | Launch::NewBehind => cmd.tty_new_group(),
+            };
+            if *launch != Launch::NewBehind {
+                cmd.tty_foreground();
+            }
+        }
+        Placement::Job(job) => {
+            let tty = terminal_group(*job);
+            match tty {
+                Some(group) => cmd.tty_group_or_new(group),
+                None => cmd.tty_new_group(),
+            };
+            // `fg` tapé avant le premier processus, ou un groupe remplacé
+            // alors qu'il était au premier plan.
+            let front = takes_foreground(*job)
+                || (tty.is_some() && std::os::silex::tty::foreground().ok().flatten() == tty);
+            if front {
+                cmd.tty_foreground();
+            }
+        }
+    }
+    Ok((cmd, placement, departure))
 }
 
 /// Ce que le départ d'une commande rend, quand son attente finit ou est
@@ -444,9 +453,11 @@ tokio::task_local! {
     static FOREGROUND: Option<Arc<Foreground>>;
 }
 
-/// Ferme le premier plan à la fin du pipeline qui l'a ouvert, sur tout
-/// chemin (erreur, panique, abandon du futur) : le shell le reprend, le
-/// terminal rend les places, et ce qui survit au pipeline n'en reçoit plus.
+/// Ferme le premier plan à la fin du pipeline qui l'a ouvert, sur erreur
+/// comme sur abandon du futur : le shell le reprend, le terminal rend les
+/// places, et ce qui survit au pipeline n'en reçoit plus. Pas sur panique :
+/// brush est construit avec `panic = "abort"`, le shell meurt et le
+/// terminal raccroche la session (le meneur parti).
 struct ForegroundGuard(Arc<Foreground>);
 
 impl Drop for ForegroundGuard {
@@ -642,11 +653,23 @@ pub(crate) fn interrupt_foreground() {
 /// Remplace le shell par la commande, simulé : la lance, l'attend et sort avec
 /// son code. Ne rend la main qu'en cas d'échec du lancement, avec la raison.
 ///
+/// Placée comme toute commande ([`placement_for`]) : tapée au shell
+/// meneur, elle reçoit le premier plan et lit le clavier. Le shell, qui
+/// l'attend, reste le meneur de la session (le terminal n'en change pas) :
+/// la commande n'en est pas un, et un shell lancé ainsi (`exec brush`) ne
+/// mène pas de travaux (ses commandes vont dans son groupe, `fg` et `&`
+/// n'ont pas de premier plan à donner).
+///
 /// # Arguments
 ///
 /// * `command` - La commande qui remplace le shell.
 pub(crate) fn exec(command: LaunchRequest) -> std::io::Error {
-    match compose_std_command(command).and_then(|mut command| command.status()) {
+    let launched = place(command).and_then(|(mut command, _placement, departure)| {
+        let status = command.status();
+        drop(departure);
+        status
+    });
+    match launched {
         Ok(status) => {
             // `exit` ne vide pas les tampons : ce que le shell a écrit avant
             // doit sortir.

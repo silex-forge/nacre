@@ -16,6 +16,29 @@
 //!   rien au shell (il l'a repris à la fermeture) ;
 //! - une commande lancée hors de tout premier plan, ou dans un travail,
 //!   n'en reçoit pas (voir `process::placement_for`).
+//!
+//! Les appels qui changent le premier plan, liste exhaustive (la porte de
+//! brush-silex, `verifie-premier-plan.sh`, échoue si un autre apparaît) :
+//!
+//! - donner à une commande (`CommandExt::tty_foreground`) :
+//!   `process::place`, deux appels, sur la décision de `placement_for`
+//!   (`Launch` d'ici) et, pour un travail, sur `fg` tapé avant son premier
+//!   processus ou sur un groupe remplacé qui l'avait ;
+//! - le reprendre pour le shell (`tty::set_foreground` de son groupe) :
+//!   `process::take_foreground_back`, sur l'état d'ici — départ de la
+//!   dernière commande comptée d'un premier plan ouvert (`Departure`,
+//!   appliqué par `Leaving`) et fermeture par la garde — et
+//!   `terminal::move_self_to_foreground` (fin d'un pipeline interactif,
+//!   lancement refusé, prise du terminal au démarrage), sur
+//!   `process::shell_may_take_foreground` ;
+//! - le donner à un travail (`fg`) : `process::job_to_foreground` et
+//!   `terminal::move_to_foreground` (aussi le rendu au groupe d'avant à la
+//!   sortie du shell, `TerminalControl::try_release`).
+//!
+//! La propriété plus bas exécute cette logique (`Foreground`) ; le reste
+//! (`placement_for`, `Leaving`, la garde, `shell_may_take_foreground`,
+//! `fg`) y est modélisé, pas exécuté : il est éprouvé par la démonstration
+//! sous Silex (`demo-tty.sh`).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -108,7 +131,8 @@ impl Foreground {
         std::mem::take(&mut state.given)
     }
 
-    /// Ouvert, et une de ses commandes vit encore.
+    /// Ouvert, et une de ses commandes vit encore (pour les essais).
+    #[cfg(test)]
     pub(crate) fn busy(&self) -> bool {
         let state = self.state();
         !state.closed && state.live > 0
