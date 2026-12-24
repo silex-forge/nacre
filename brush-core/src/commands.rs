@@ -738,6 +738,11 @@ pub(crate) fn execute_external_command(
         request.args.join(" ")
     );
 
+    // Silex : les actions des signaux suivent les pièges avant que la commande
+    // ne tourne (voir sys::silex::signal).
+    #[cfg(target_os = "silex")]
+    crate::sys::signal::sync_actions(context.shell);
+
     match context.shell.process_launcher().spawn(request) {
         Ok(child) => Ok(ExecutionSpawnResult::StartedProcess(child)),
         Err(spawn_err) => {

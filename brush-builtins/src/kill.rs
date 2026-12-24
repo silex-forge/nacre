@@ -43,7 +43,11 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for KillCommand {
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         let mut signal_zero = false;
 
+        #[cfg(unix)]
         let mut trap_signal = TrapSignal::Signal(nix::sys::signal::Signal::SIGTERM);
+        // Silex : les signaux de la plateforme de brush-core (ceux du terminal).
+        #[cfg(target_os = "silex")]
+        let mut trap_signal = TrapSignal::Signal(sys::signal::Signal::SIGTERM);
 
         // Try parsing the signal name (if specified).
         if let Some(signal_name) = &self.signal_name {

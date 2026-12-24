@@ -312,18 +312,31 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     }
 
     // The job runs in a shell of its own, so only its status leaves it.
-    let join_handle = shell.task_spawner().spawn(async move {
+    let job = async move {
         let result = cloned_ao_list
             .execute(&mut cloned_shell, &cloned_params)
             .await;
         Ok(cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell)))
-    });
+    };
 
-    shell.jobs_mut().add_as_current(jobs::Job::new(
+    // Silex : les processus du travail partagent un groupe au terminal, que
+    // `kill %n` atteint (voir sys::silex::process).
+    #[cfg(target_os = "silex")]
+    let (group, job) = {
+        let group = crate::sys::process::new_group();
+        (group, crate::sys::process::in_job_group(group, job))
+    };
+
+    let join_handle = shell.task_spawner().spawn(job);
+
+    let job = jobs::Job::new(
         [jobs::JobTask::Internal(join_handle)],
         ao_list.to_string(),
         jobs::JobState::Running,
-    ))
+    );
+    #[cfg(target_os = "silex")]
+    let job = job.with_group(group);
+    shell.jobs_mut().add_as_current(job)
 }
 
 #[async_trait::async_trait]
@@ -445,6 +458,14 @@ impl Execute for ast::Pipeline {
                     shell.set_last_exit_status(result.exit_code.into());
                 }
             }
+        }
+
+        // Silex : les signaux reçus pendant le pipeline sont traités ici, une fois
+        // qu'il a fini (voir sys::silex::signal).
+        #[cfg(target_os = "silex")]
+        if let Some(signalled) = crate::sys::signal::deliver_pending(shell, &params).await? {
+            result = signalled;
+            shell.set_last_exit_status(result.exit_code.into());
         }
 
         // Apply errexit if not suppressed (and not negated)

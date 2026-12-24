@@ -268,6 +268,11 @@ pub struct Job {
 
     /// The current operational state of the job.
     pub state: JobState,
+
+    /// Silex : le groupe au terminal des processus d'un travail d'arrière-plan,
+    /// tenu par le shell (voir `sys::silex::process`).
+    #[cfg(target_os = "silex")]
+    group: Option<sys::process::ProcessId>,
 }
 
 impl Display for Job {
@@ -298,7 +303,17 @@ impl Job {
             annotation: JobAnnotation::None,
             command_line,
             state,
+            #[cfg(target_os = "silex")]
+            group: None,
         }
+    }
+
+    /// Silex : donne au travail le groupe de ses processus.
+    #[cfg(target_os = "silex")]
+    #[must_use]
+    pub(crate) const fn with_group(mut self, group: sys::process::ProcessId) -> Self {
+        self.group = Some(group);
+        self
     }
 
     /// Returns a pid-style string for the job.
@@ -488,9 +503,12 @@ impl Job {
     /// Returns the job's own process group, if it has one: under job control, its processes
     /// run in a group of their own, which needn't be led by the first of them.
     fn own_process_group(&self) -> Option<sys::process::ProcessId> {
-        self.tasks.iter().find_map(|task| match task {
+        let own = self.tasks.iter().find_map(|task| match task {
             JobTask::External(child) => child.pgid(),
             JobTask::Internal(_) => None,
-        })
+        });
+        #[cfg(target_os = "silex")]
+        let own = own.or(self.group);
+        own
     }
 }

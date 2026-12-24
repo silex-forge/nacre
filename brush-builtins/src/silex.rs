@@ -1,9 +1,10 @@
 //! Commandes intégrées propres à Silex.
 //!
-//! `kill`, `suspend` et `ulimit` demandent des signaux et des limites de
+//! `suspend` et `ulimit` demandent l'arrêt d'un processus et des limites de
 //! ressources que le noyau n'offre pas encore : elles le disent et échouent.
-//! (`umask` est celui de brush, sur un masque gardé sans effet : voir
-//! umask.rs.)
+//! (`kill` est celui de brush, vers les enfants et travaux du shell, par le
+//! terminal : voir brush-core, `sys::silex::signal` ; `umask` est celui de
+//! brush, sur un masque gardé sans effet : voir umask.rs.)
 
 use brush_core::{ExecutionResult, builtins};
 use std::io::Write;
@@ -27,7 +28,7 @@ brush_winnow_args_adapter::impl_parse_args!(AbsentCommand);
 fn missing(name: &str) -> &'static str {
     match name {
         "ulimit" => "pas de limites de ressources dans le noyau",
-        _ => "pas de signaux dans le noyau",
+        _ => "pas d'arrêt de processus dans le noyau",
     }
 }
 
