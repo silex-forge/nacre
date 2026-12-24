@@ -130,6 +130,12 @@ pub fn move_to_foreground(pid: sys::process::ProcessId) -> Result<(), error::Err
 /// Met le groupe de ce processus au premier plan, s'il a un terminal et le
 /// mène ; sinon rien.
 pub fn move_self_to_foreground() -> Result<(), std::io::Error> {
+    // Une commande du premier plan ouvert vit encore (une étape suivante
+    // qui n'a pas pu partir, `fg` dans un pipeline) : il est rendu à la
+    // fin du pipeline.
+    if sys::process::foreground_busy() {
+        return Ok(());
+    }
     sys::process::no_job_wants_foreground();
     if let Ok(group) = tty::group() {
         let _ = tty::set_foreground(group);

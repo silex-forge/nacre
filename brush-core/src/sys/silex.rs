@@ -22,7 +22,6 @@ pub mod poll;
 pub mod process;
 pub use crate::sys::stubs::resource;
 pub mod signal;
-#[path = "wasm/tasks.rs"]
 pub(crate) mod tasks;
 pub mod terminal;
 pub(crate) mod users;

@@ -9,15 +9,21 @@
 //! utilisateur ; le shell, meneur de la session, y attribue les places, et
 //! le terminal les numéros :
 //!
-//! - le groupe du shell n'a que lui (le terminal y veille) : une commande
-//!   de premier plan reçoit un groupe neuf, mis au premier plan avant
-//!   qu'elle démarre (`CommandExt::tty_foreground`), et les étapes
-//!   suivantes de son pipeline le rejoignent ; `^C` va à elle seule, qui
-//!   en décide (un shell imbriqué l'ignore, comme sous POSIX) ; le shell
-//!   reprend le premier plan après le pipeline et en rend les places
-//!   (`tty::end_job`). Un enfant qui n'entend pas les signaux (sans
-//!   terminal) laisse le shell au premier plan : il est tué passé
-//!   [`INTERRUPT_GRACE`] après `^C` ;
+//! - le groupe du shell n'a que lui (le terminal y veille). Un pipeline
+//!   de plus haut niveau, hors de tout travail, ouvre un **premier plan**
+//!   ([`in_foreground`]) que ses étages, ses pipelines imbriqués et leurs
+//!   tâches partagent ([`Context`], porté par `sys::tasks::spawn`) : la
+//!   première commande externe y reçoit un groupe neuf, mis au premier
+//!   plan avant qu'elle démarre (`CommandExt::tty_foreground`), les
+//!   suivantes le rejoignent tant qu'un de ses membres vit ; quand le
+//!   dernier finit, le shell reprend le premier plan (il peut lire : `while
+//!   read l; do cmd; done`), et une commande suivante ouvre un groupe neuf ;
+//!   à la fin du pipeline, sur tout chemin (garde), le shell reprend le
+//!   premier plan et le terminal rend les places de ses groupes
+//!   (`tty::end_job`). `^C` va à ce groupe seul, qui en décide (un shell
+//!   imbriqué l'ignore, comme sous POSIX). Un enfant qui n'entend pas les
+//!   signaux (sans terminal) laisse le shell au premier plan : il est tué
+//!   passé [`INTERRUPT_GRACE`] après `^C` ;
 //! - un travail d'arrière-plan (`&`) a un numéro du shell (`FIRST_GROUP`
 //!   et suivants, donné dès sa création, avant tout processus) ; son
 //!   premier processus reçoit au terminal un groupe neuf
@@ -26,9 +32,10 @@
 //!   `fg` avant le premier processus met celui-ci au premier plan avant
 //!   qu'il démarre ; le travail fini, ses places sont rendues
 //!   (`tty::end_job`) ;
-//! - un groupe que le terminal a oublié (tous ses membres partis) est
-//!   remplacé par un neuf (`CommandExt::tty_group_or_new`), et la
-//!   correspondance suit ;
+//! - un groupe de travail que le terminal a oublié (tous ses membres
+//!   partis) est remplacé par un neuf (`CommandExt::tty_group_or_new`), et
+//!   la correspondance suit ; un travail ne prend ni ne rend jamais le
+//!   premier plan, sauf par `fg` ;
 //! - un shell qui ne mène pas la session (lancé par un autre programme)
 //!   laisse ses enfants dans son groupe, comme sous POSIX.
 //!
@@ -47,7 +54,7 @@ use std::io::Write as _;
 use std::os::silex::process::{ChildExt as _, CommandExt as _, Signaller};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::signal::{INTERRUPT_GRACE, Signal};
 
@@ -78,56 +85,58 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // commande survit au shell qui l'abandonne.
     let placement = placement_for(command.process_group);
     let mut cmd = compose_std_command(command)?;
-    // Le groupe demandé, s'il en est un, et le premier plan.
-    let asked = match placement {
-        Placement::Shell => None,
-        Placement::Front(None) => {
-            cmd.tty_new_group().tty_foreground();
-            None
-        }
-        Placement::Front(Some(group)) => {
-            let group = alias(group);
-            cmd.tty_group_or_new(group).tty_foreground();
-            Some(group)
+    match &placement {
+        Placement::Shell => {}
+        Placement::Front(front) => {
+            // Le groupe vivant du premier plan, ou un neuf ; dans les deux
+            // cas au premier plan avant de démarrer (rejoindre le groupe qui
+            // l'a déjà ne change rien, un groupe oublié entre-temps est
+            // remplacé et doit le prendre).
+            match front.reserve() {
+                Some(group) => cmd.tty_group_or_new(group),
+                None => cmd.tty_new_group(),
+            };
+            cmd.tty_foreground();
         }
         Placement::Job(job) => {
-            let tty = terminal_group(job);
+            let tty = terminal_group(*job);
             match tty {
                 Some(group) => cmd.tty_group_or_new(group),
                 None => cmd.tty_new_group(),
             };
             // `fg` tapé avant le premier processus, ou un groupe remplacé
             // alors qu'il était au premier plan.
-            let front = takes_foreground(job)
+            let front = takes_foreground(*job)
                 || (tty.is_some() && std::os::silex::tty::foreground().ok().flatten() == tty);
             if front {
                 cmd.tty_foreground();
             }
-            tty
+        }
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            if let Placement::Front(front) = &placement {
+                front.left();
+            }
+            return Err(err);
         }
     };
-    let mut child = cmd.spawn()?;
     let pid = ProcessId::try_from(child.id()).ok();
     let tty = child.tty_group();
-    match placement {
+    match &placement {
         // Le groupe que le terminal a donné au travail (le premier, ou un
         // remplaçant).
         Placement::Job(job) => {
             if let Some(tty) = tty {
-                remember(job, tty);
+                remember(*job, tty);
             }
         }
-        Placement::Front(Some(_)) => {
-            if let (Some(asked), Some(tty)) = (asked, tty)
-                && asked != tty
-            {
-                regroup(asked, tty);
-            }
-        }
-        Placement::Front(None) | Placement::Shell => {}
+        Placement::Front(front) => front.joined(tty),
+        Placement::Shell => {}
     }
-    let group = match placement {
-        Placement::Job(job) => Some(job),
+    let group = match &placement {
+        Placement::Job(job) => Some(*job),
         _ => None,
     };
     // Un enfant sans terminal n'entend pas les signaux : seul `kill` l'atteint.
@@ -150,12 +159,17 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         }
         children.push(tracked);
     }
-    // Le pgid d'une commande de premier plan, pour les étapes suivantes de
-    // son pipeline : son groupe au terminal.
-    let pgid = match placement {
-        Placement::Job(job) => Some(job),
+    // Le pgid que brush voit : le numéro du travail, ou le groupe au
+    // terminal d'une commande de premier plan (les étapes suivantes
+    // rejoignent de toute façon le premier plan partagé).
+    let pgid = match &placement {
+        Placement::Job(job) => Some(*job),
         Placement::Front(_) => tty.and_then(|g| ProcessId::try_from(g).ok()),
         Placement::Shell => None,
+    };
+    let front = match placement {
+        Placement::Front(front) => Some(front),
+        _ => None,
     };
 
     let exited = async move {
@@ -164,6 +178,10 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
             .map_err(std::io::Error::other);
         if let Some(pid) = pid {
             forget(pid);
+        }
+        // Le dernier membre vivant du premier plan : le shell le reprend.
+        if let Some(front) = front {
+            front.left();
         }
         let status = status??;
         // Tué (`kill`, repli après `^C`) : pas de code sous Silex ; le
@@ -306,51 +324,6 @@ fn finish_job(job: ProcessId) {
     }
 }
 
-/// Les groupes de pipeline remplacés : (demandé, donné).
-fn regroups() -> std::sync::MutexGuard<'static, Vec<(u32, u32)>> {
-    static REGROUPS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
-    REGROUPS.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Le groupe à rejoindre pour `group` : son remplaçant s'il en a un.
-fn alias(group: u32) -> u32 {
-    regroups()
-        .iter()
-        .find(|(asked, _)| *asked == group)
-        .map_or(group, |(_, given)| *given)
-}
-
-fn regroup(asked: u32, given: u32) {
-    let mut regroups = regroups();
-    regroups.retain(|(a, _)| *a != asked);
-    regroups.push((asked, given));
-}
-
-/// Le pipeline de premier plan de pgid `pgid` (son groupe au terminal) a
-/// fini : le terminal rend ce qui en restait.
-pub(crate) fn pipeline_done(pgid: ProcessId) {
-    // Un travail d'arrière-plan rend ses places à sa fin, pas à celle d'un
-    // de ses pipelines.
-    if is_live_job(pgid) {
-        return;
-    }
-    let Ok(group) = u32::try_from(pgid) else {
-        return;
-    };
-    let given = {
-        let mut regroups = regroups();
-        let given = regroups
-            .iter()
-            .find(|(asked, _)| *asked == group)
-            .map(|(_, g)| *g);
-        regroups.retain(|(asked, _)| *asked != group);
-        given
-    };
-    for group in [Some(group), given].into_iter().flatten() {
-        let _ = std::os::silex::tty::end_job(group);
-    }
-}
-
 tokio::task_local! {
     /// Le groupe du travail d'arrière-plan qui lance la commande.
     static JOB_GROUP: ProcessId;
@@ -370,13 +343,11 @@ pub(crate) fn in_background_job() -> bool {
 }
 
 /// Où une commande va au terminal.
-#[derive(Clone, Copy)]
 enum Placement {
     /// Dans le groupe du shell (un shell qui ne mène pas la session).
     Shell,
-    /// Au premier plan : un groupe neuf, ou celui de l'étape qui ouvre son
-    /// pipeline.
-    Front(Option<u32>),
+    /// Au premier plan partagé du pipeline en cours.
+    Front(Arc<Foreground>),
     /// Dans un travail d'arrière-plan (son numéro).
     Job(ProcessId),
 }
@@ -385,18 +356,158 @@ fn placement_for(group: ProcessGroup) -> Placement {
     if let Ok(job) = JOB_GROUP.try_with(|g| *g) {
         return Placement::Job(job);
     }
+    // Une étape d'un travail lancée hors de sa tâche : son numéro le dit.
+    if let ProcessGroup::Join(pgid) = group
+        && is_live_job(pgid)
+    {
+        return Placement::Job(pgid);
+    }
     if !std::os::silex::tty::is_leader() {
         return Placement::Shell;
     }
-    match group {
-        ProcessGroup::Join(pgid) if is_live_job(pgid) => Placement::Job(pgid),
-        // Une étape suivante du pipeline : le groupe de la première.
-        ProcessGroup::Join(pgid) => Placement::Front(u32::try_from(pgid).ok().filter(|&g| g != 0)),
-        // Que l'entrée soit le terminal ou non (`cmd < fichier`) : au
-        // premier plan, `^C` va à elle.
-        ProcessGroup::New { .. } | ProcessGroup::Inherit | ProcessGroup::NewSession => {
-            Placement::Front(None)
+    // Hors de tout pipeline de plus haut niveau (une commande lancée par un
+    // autre chemin) : un premier plan à elle seule, rendu à sa fin.
+    Placement::Front(FOREGROUND.try_with(Arc::clone).unwrap_or_default())
+}
+
+/// Le premier plan d'un pipeline de plus haut niveau du shell meneur,
+/// partagé par ses étages, ses pipelines imbriqués et leurs tâches.
+#[derive(Default)]
+pub(crate) struct Foreground {
+    state: Mutex<ForegroundState>,
+}
+
+#[derive(Default)]
+struct ForegroundState {
+    /// Le groupe au terminal de ses commandes vivantes.
+    group: Option<u32>,
+    /// Ses commandes vivantes, et celles en train de partir.
+    live: usize,
+    /// Tous les groupes qu'il a eus, rendus à sa fin.
+    given: Vec<u32>,
+}
+
+impl Foreground {
+    fn state(&self) -> std::sync::MutexGuard<'_, ForegroundState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Une commande part : le groupe à rejoindre, s'il en reste un vivant.
+    fn reserve(&self) -> Option<u32> {
+        let mut state = self.state();
+        state.live += 1;
+        state.group
+    }
+
+    /// Elle est partie, dans le groupe `tty`.
+    fn joined(&self, tty: Option<u32>) {
+        let mut state = self.state();
+        if let Some(tty) = tty {
+            state.group = Some(tty);
+            if !state.given.contains(&tty) {
+                state.given.push(tty);
+            }
         }
+    }
+
+    /// Une commande a fini (ou n'a pas pu partir) : la dernière rend le
+    /// premier plan au shell, qui peut alors lire, et le terminal rend les
+    /// places de ce qu'elle laisse (ce qu'elle a inscrit, parti sans être
+    /// attendu).
+    fn left(&self) {
+        let mut state = self.state();
+        state.live = state.live.saturating_sub(1);
+        if state.live == 0 {
+            state.group = None;
+            let given = std::mem::take(&mut state.given);
+            drop(state);
+            take_foreground_back();
+            for group in given {
+                let _ = std::os::silex::tty::end_job(group);
+            }
+        }
+    }
+
+    /// Une commande du premier plan vit encore.
+    fn busy(&self) -> bool {
+        self.state().live > 0
+    }
+}
+
+/// Le shell reprend le premier plan, s'il a un terminal et le mène.
+fn take_foreground_back() {
+    use std::os::silex::tty;
+    if tty::is_leader()
+        && let Ok(group) = tty::group()
+    {
+        let _ = tty::set_foreground(group);
+    }
+}
+
+tokio::task_local! {
+    /// Le premier plan du pipeline de plus haut niveau en cours.
+    static FOREGROUND: Arc<Foreground>;
+}
+
+/// Rend le premier plan au shell et les places au terminal à la fin d'un
+/// pipeline, sur tout chemin (erreur, panique, abandon du futur).
+struct ForegroundGuard(Arc<Foreground>);
+
+impl Drop for ForegroundGuard {
+    fn drop(&mut self) {
+        take_foreground_back();
+        no_job_wants_foreground();
+        let given = std::mem::take(&mut self.0.state().given);
+        for group in given {
+            let _ = std::os::silex::tty::end_job(group);
+        }
+    }
+}
+
+/// Exécute `pipeline` : au plus haut niveau du shell meneur, hors de tout
+/// travail et de tout autre premier plan, il ouvre le premier plan que ses
+/// commandes partagent ; ailleurs, il partage celui qui est ouvert (ou
+/// celui du travail).
+pub(crate) async fn in_foreground<F: Future>(pipeline: F) -> F::Output {
+    let top = JOB_GROUP.try_with(|_| ()).is_err()
+        && FOREGROUND.try_with(|_| ()).is_err()
+        && std::os::silex::tty::is_leader();
+    if !top {
+        return pipeline.await;
+    }
+    let front = Arc::new(Foreground::default());
+    let _guard = ForegroundGuard(Arc::clone(&front));
+    FOREGROUND.scope(front, pipeline).await
+}
+
+/// Une commande du premier plan ouvert vit encore : le shell ne le reprend
+/// pas (l'échec d'une étape suivante, `fg` imbriqué…).
+pub(crate) fn foreground_busy() -> bool {
+    FOREGROUND.try_with(|f| f.busy()).unwrap_or(false)
+}
+
+/// Ce qu'une tâche du shell hérite de celle qui la lance : son travail et
+/// son premier plan.
+pub(crate) struct Context {
+    job: Option<ProcessId>,
+    front: Option<Arc<Foreground>>,
+}
+
+/// Le contexte de la tâche en cours.
+pub(crate) fn context() -> Context {
+    Context {
+        job: JOB_GROUP.try_with(|g| *g).ok(),
+        front: FOREGROUND.try_with(Arc::clone).ok(),
+    }
+}
+
+/// `future` dans le contexte `context`.
+pub(crate) async fn within<F: Future>(context: Context, future: F) -> F::Output {
+    match (context.job, context.front) {
+        (Some(job), Some(front)) => JOB_GROUP.scope(job, FOREGROUND.scope(front, future)).await,
+        (Some(job), None) => JOB_GROUP.scope(job, future).await,
+        (None, Some(front)) => FOREGROUND.scope(front, future).await,
+        (None, None) => future.await,
     }
 }
 
