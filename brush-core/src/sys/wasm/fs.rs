@@ -3,7 +3,9 @@
 pub use crate::sys::stubs::fs::*;
 
 // WASI has no permission bits, so a path need only exist to be executable.
-// Whether it's readable or writable is up to the host: see `access`.
+// Whether it's readable or writable is up to the host: see `access`. (Silex,
+// which shares this file, has its own, with its simulated devices.)
+#[cfg(not(target_os = "silex"))]
 impl crate::sys::fs::PathExt for std::path::Path {
     fn readable(&self) -> bool {
         access(self, Access::Read)
@@ -50,6 +52,7 @@ impl crate::sys::fs::PathExt for std::path::Path {
     }
 }
 
+#[cfg(not(target_os = "silex"))]
 #[derive(Clone, Copy)]
 enum Access {
     Read,
@@ -69,7 +72,7 @@ fn access(path: &std::path::Path, access: Access) -> bool {
 }
 
 /// Without WASI there's nothing to ask, so a path need only exist.
-#[cfg(not(target_os = "wasi"))]
+#[cfg(not(any(target_os = "wasi", target_os = "silex")))]
 fn access(path: &std::path::Path, _access: Access) -> bool {
     path.exists()
 }

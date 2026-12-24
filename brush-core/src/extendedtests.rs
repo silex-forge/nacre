@@ -89,6 +89,10 @@ pub(crate) fn apply_unary_predicate_to_str(
         ast::UnaryPredicate::StringHasZeroLength => Ok(operand.is_empty()),
         ast::UnaryPredicate::FileExists => {
             let path = shell.absolute_path(Path::new(operand));
+            // Silex : les périphériques simulés par le shell existent aussi.
+            #[cfg(target_os = "silex")]
+            return Ok(crate::sys::fs::exists(&path));
+            #[cfg(not(target_os = "silex"))]
             Ok(path.exists())
         }
         ast::UnaryPredicate::FileExistsAndIsBlockSpecialFile => {
