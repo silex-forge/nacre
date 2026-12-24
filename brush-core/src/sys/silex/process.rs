@@ -56,6 +56,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::front::{Departure, Foreground, Launch};
 use super::signal::{INTERRUPT_GRACE, Signal};
 
 use crate::{
@@ -83,20 +84,36 @@ pub fn id() -> u32 {
 pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // `kill_on_drop` (faux pour un shell ordinaire) n'est pas tenu : la
     // commande survit au shell qui l'abandonne.
-    let placement = placement_for(command.process_group);
+    let process_group = command.process_group;
     let mut cmd = compose_std_command(command)?;
+    let placement = placement_for(process_group);
+    // Pris dès la réservation : un lancement refusé, une attente abandonnée
+    // rendent aussi ce qui était compté.
+    let mut departure = match &placement {
+        Placement::Front(front, launch) if *launch != Launch::NewBehind => {
+            Leaving::Front(Arc::clone(front))
+        }
+        Placement::Front(..) | Placement::Behind => Leaving::Alone(None),
+        Placement::Job(_) | Placement::Shell => Leaving::Nothing,
+    };
     match &placement {
         Placement::Shell => {}
-        Placement::Front(front) => {
+        Placement::Behind => {
+            cmd.tty_new_group();
+        }
+        Placement::Front(_, launch) => {
             // Le groupe vivant du premier plan, ou un neuf ; dans les deux
             // cas au premier plan avant de démarrer (rejoindre le groupe qui
             // l'a déjà ne change rien, un groupe oublié entre-temps est
-            // remplacé et doit le prendre).
-            match front.reserve() {
-                Some(group) => cmd.tty_group_or_new(group),
-                None => cmd.tty_new_group(),
+            // remplacé et doit le prendre). Fermé : un groupe neuf, sans
+            // premier plan.
+            match launch {
+                Launch::Join(group) => cmd.tty_group_or_new(*group),
+                Launch::NewInFront | Launch::NewBehind => cmd.tty_new_group(),
             };
-            cmd.tty_foreground();
+            if *launch != Launch::NewBehind {
+                cmd.tty_foreground();
+            }
         }
         Placement::Job(job) => {
             let tty = terminal_group(*job);
@@ -113,15 +130,7 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
             }
         }
     }
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(err) => {
-            if let Placement::Front(front) = &placement {
-                front.left();
-            }
-            return Err(err);
-        }
-    };
+    let mut child = cmd.spawn()?;
     let pid = ProcessId::try_from(child.id()).ok();
     let tty = child.tty_group();
     match &placement {
@@ -132,7 +141,8 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
                 remember(*job, tty);
             }
         }
-        Placement::Front(front) => front.joined(tty),
+        Placement::Front(front, launch) if *launch != Launch::NewBehind => front.joined(tty),
+        Placement::Front(..) | Placement::Behind => departure = Leaving::Alone(tty),
         Placement::Shell => {}
     }
     let group = match &placement {
@@ -164,11 +174,9 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // rejoignent de toute façon le premier plan partagé).
     let pgid = match &placement {
         Placement::Job(job) => Some(*job),
-        Placement::Front(_) => tty.and_then(|g| ProcessId::try_from(g).ok()),
-        Placement::Shell => None,
-    };
-    let front = match placement {
-        Placement::Front(front) => Some(front),
+        Placement::Front(_, launch) if *launch != Launch::NewBehind => {
+            tty.and_then(|g| ProcessId::try_from(g).ok())
+        }
         _ => None,
     };
 
@@ -179,10 +187,7 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         if let Some(pid) = pid {
             forget(pid);
         }
-        // Le dernier membre vivant du premier plan : le shell le reprend.
-        if let Some(front) = front {
-            front.left();
-        }
+        drop(departure);
         let status = status??;
         // Tué (`kill`, repli après `^C`) : pas de code sous Silex ; le
         // shell rend 137, comme un `SIGKILL` ailleurs.
@@ -196,6 +201,31 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         }))
     };
     Ok(ChildProcess::from_future(exited).native_child(pid, pgid))
+}
+
+/// Ce que le départ d'une commande rend, quand son attente finit ou est
+/// abandonnée (un pipeline qui sort sur une erreur laisse ses étages) :
+/// rien n'est compté pour toujours.
+enum Leaving {
+    /// Un membre compté du premier plan ouvert.
+    Front(Arc<Foreground>),
+    /// Seule dans un groupe neuf : le terminal en rend les places.
+    Alone(Option<u32>),
+    Nothing,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        match self {
+            // Le dernier membre vivant du premier plan ouvert : le shell le
+            // reprend.
+            Self::Front(front) => apply(front.left()),
+            Self::Alone(Some(tty)) => {
+                let _ = std::os::silex::tty::end_job(*tty);
+            }
+            Self::Alone(None) | Self::Nothing => {}
+        }
+    }
 }
 
 /// Un enfant du shell, suivi jusqu'à sa fin.
@@ -331,8 +361,12 @@ tokio::task_local! {
 
 /// `job`, dont les commandes sont lancées dans le groupe `group` ; le
 /// travail fini, son numéro n'est plus valable.
+///
+/// Toute tâche qui est un travail au sens du shell (`&`, `coproc`,
+/// substitution de processus) passe par ici : elle ne voit aucun premier
+/// plan (`fg` seul l'y met).
 pub(crate) async fn in_job_group<F: Future>(group: ProcessId, job: F) -> F::Output {
-    let output = JOB_GROUP.scope(group, job).await;
+    let output = JOB_GROUP.scope(group, FOREGROUND.scope(None, job)).await;
     finish_job(group);
     output
 }
@@ -346,12 +380,22 @@ pub(crate) fn in_background_job() -> bool {
 enum Placement {
     /// Dans le groupe du shell (un shell qui ne mène pas la session).
     Shell,
-    /// Au premier plan partagé du pipeline en cours.
-    Front(Arc<Foreground>),
+    /// Sous le premier plan d'un pipeline de plus haut niveau, comme il le
+    /// dit (voir [`front`]).
+    Front(Arc<Foreground>, Launch),
+    /// Dans un groupe neuf, sans premier plan.
+    Behind,
     /// Dans un travail d'arrière-plan (son numéro).
     Job(ProcessId),
 }
 
+/// Le seul endroit qui décide si une commande lancée reçoit le premier
+/// plan. Liste fermée de ceux qui y ont droit : les commandes d'un
+/// pipeline de plus haut niveau du shell meneur tant qu'il vit (ses étages,
+/// ses pipelines imbriqués, leurs tâches), et le travail que `fg` y met.
+/// Tout le reste n'en reçoit pas : une tâche qui survit à son pipeline, un
+/// travail (`&`, `coproc`, substitution de processus), une commande lancée
+/// hors de tout pipeline.
 fn placement_for(group: ProcessGroup) -> Placement {
     if let Ok(job) = JOB_GROUP.try_with(|g| *g) {
         return Placement::Job(job);
@@ -365,72 +409,22 @@ fn placement_for(group: ProcessGroup) -> Placement {
     if !std::os::silex::tty::is_leader() {
         return Placement::Shell;
     }
-    // Hors de tout pipeline de plus haut niveau (une commande lancée par un
-    // autre chemin) : un premier plan à elle seule, rendu à sa fin.
-    Placement::Front(FOREGROUND.try_with(Arc::clone).unwrap_or_default())
-}
-
-/// Le premier plan d'un pipeline de plus haut niveau du shell meneur,
-/// partagé par ses étages, ses pipelines imbriqués et leurs tâches.
-#[derive(Default)]
-pub(crate) struct Foreground {
-    state: Mutex<ForegroundState>,
-}
-
-#[derive(Default)]
-struct ForegroundState {
-    /// Le groupe au terminal de ses commandes vivantes.
-    group: Option<u32>,
-    /// Ses commandes vivantes, et celles en train de partir.
-    live: usize,
-    /// Tous les groupes qu'il a eus, rendus à sa fin.
-    given: Vec<u32>,
-}
-
-impl Foreground {
-    fn state(&self) -> std::sync::MutexGuard<'_, ForegroundState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Une commande part : le groupe à rejoindre, s'il en reste un vivant.
-    fn reserve(&self) -> Option<u32> {
-        let mut state = self.state();
-        state.live += 1;
-        state.group
-    }
-
-    /// Elle est partie, dans le groupe `tty`.
-    fn joined(&self, tty: Option<u32>) {
-        let mut state = self.state();
-        if let Some(tty) = tty {
-            state.group = Some(tty);
-            if !state.given.contains(&tty) {
-                state.given.push(tty);
-            }
+    match FOREGROUND.try_with(Clone::clone).ok().flatten() {
+        Some(front) => {
+            let launch = front.reserve();
+            Placement::Front(front, launch)
         }
+        None => Placement::Behind,
     }
+}
 
-    /// Une commande a fini (ou n'a pas pu partir) : la dernière rend le
-    /// premier plan au shell, qui peut alors lire, et le terminal rend les
-    /// places de ce qu'elle laisse (ce qu'elle a inscrit, parti sans être
-    /// attendu).
-    fn left(&self) {
-        let mut state = self.state();
-        state.live = state.live.saturating_sub(1);
-        if state.live == 0 {
-            state.group = None;
-            let given = std::mem::take(&mut state.given);
-            drop(state);
-            take_foreground_back();
-            for group in given {
-                let _ = std::os::silex::tty::end_job(group);
-            }
-        }
+/// Applique le départ d'une commande comptée du premier plan.
+fn apply(departure: Departure) {
+    if departure.take_back {
+        take_foreground_back();
     }
-
-    /// Une commande du premier plan vit encore.
-    fn busy(&self) -> bool {
-        self.state().live > 0
+    for group in departure.end {
+        let _ = std::os::silex::tty::end_job(group);
     }
 }
 
@@ -445,19 +439,21 @@ fn take_foreground_back() {
 }
 
 tokio::task_local! {
-    /// Le premier plan du pipeline de plus haut niveau en cours.
-    static FOREGROUND: Arc<Foreground>;
+    /// Le premier plan du pipeline de plus haut niveau en cours ; `None`
+    /// dans un travail, qui n'en a pas.
+    static FOREGROUND: Option<Arc<Foreground>>;
 }
 
-/// Rend le premier plan au shell et les places au terminal à la fin d'un
-/// pipeline, sur tout chemin (erreur, panique, abandon du futur).
+/// Ferme le premier plan à la fin du pipeline qui l'a ouvert, sur tout
+/// chemin (erreur, panique, abandon du futur) : le shell le reprend, le
+/// terminal rend les places, et ce qui survit au pipeline n'en reçoit plus.
 struct ForegroundGuard(Arc<Foreground>);
 
 impl Drop for ForegroundGuard {
     fn drop(&mut self) {
+        let given = self.0.close();
         take_foreground_back();
         no_job_wants_foreground();
-        let given = std::mem::take(&mut self.0.state().given);
         for group in given {
             let _ = std::os::silex::tty::end_job(group);
         }
@@ -466,48 +462,78 @@ impl Drop for ForegroundGuard {
 
 /// Exécute `pipeline` : au plus haut niveau du shell meneur, hors de tout
 /// travail et de tout autre premier plan, il ouvre le premier plan que ses
-/// commandes partagent ; ailleurs, il partage celui qui est ouvert (ou
-/// celui du travail).
+/// commandes partagent et le ferme à sa fin ; ailleurs, il partage celui
+/// qui est ouvert (ou fermé, pour une tâche qui a survécu au sien), ou
+/// aucun dans un travail.
 pub(crate) async fn in_foreground<F: Future>(pipeline: F) -> F::Output {
-    let top = JOB_GROUP.try_with(|_| ()).is_err()
-        && FOREGROUND.try_with(|_| ()).is_err()
+    let top = FOREGROUND.try_with(|_| ()).is_err()
+        && JOB_GROUP.try_with(|_| ()).is_err()
         && std::os::silex::tty::is_leader();
     if !top {
         return pipeline.await;
     }
     let front = Arc::new(Foreground::default());
     let _guard = ForegroundGuard(Arc::clone(&front));
-    FOREGROUND.scope(front, pipeline).await
+    FOREGROUND.scope(Some(front), pipeline).await
 }
 
-/// Une commande du premier plan ouvert vit encore : le shell ne le reprend
-/// pas (l'échec d'une étape suivante, `fg` imbriqué…).
-pub(crate) fn foreground_busy() -> bool {
-    FOREGROUND.try_with(|f| f.busy()).unwrap_or(false)
+/// Le shell peut reprendre le premier plan (fin d'un pipeline interactif,
+/// lancement refusé) : hors de tout pipeline et de tout travail, ou sous un
+/// premier plan ouvert sans commande vivante. Jamais dans un travail
+/// (`coproc`, substitution de processus, `&`), ni sous un premier plan
+/// fermé : la tâche qui le demanderait le volerait à la commande en cours.
+pub(crate) fn shell_may_take_foreground() -> bool {
+    if JOB_GROUP.try_with(|_| ()).is_ok() {
+        return false;
+    }
+    match FOREGROUND.try_with(Clone::clone) {
+        Err(_) => true,
+        Ok(None) => false,
+        Ok(Some(front)) => front.shell_may_take_back(),
+    }
 }
 
 /// Ce qu'une tâche du shell hérite de celle qui la lance : son travail et
 /// son premier plan.
 pub(crate) struct Context {
     job: Option<ProcessId>,
-    front: Option<Arc<Foreground>>,
+    front: Inherited,
+}
+
+/// Le premier plan qu'une tâche hérite.
+enum Inherited {
+    /// Hors de tout pipeline de plus haut niveau et de tout travail.
+    Unset,
+    /// Dans un travail : aucun.
+    NoForeground,
+    /// Celui d'un pipeline de plus haut niveau, ouvert ou fermé.
+    Shared(Arc<Foreground>),
 }
 
 /// Le contexte de la tâche en cours.
 pub(crate) fn context() -> Context {
     Context {
         job: JOB_GROUP.try_with(|g| *g).ok(),
-        front: FOREGROUND.try_with(Arc::clone).ok(),
+        front: match FOREGROUND.try_with(Clone::clone) {
+            Err(_) => Inherited::Unset,
+            Ok(None) => Inherited::NoForeground,
+            Ok(Some(front)) => Inherited::Shared(front),
+        },
     }
 }
 
 /// `future` dans le contexte `context`.
 pub(crate) async fn within<F: Future>(context: Context, future: F) -> F::Output {
-    match (context.job, context.front) {
-        (Some(job), Some(front)) => JOB_GROUP.scope(job, FOREGROUND.scope(front, future)).await,
-        (Some(job), None) => JOB_GROUP.scope(job, future).await,
-        (None, Some(front)) => FOREGROUND.scope(front, future).await,
-        (None, None) => future.await,
+    let future = async move {
+        match context.front {
+            Inherited::Unset => future.await,
+            Inherited::NoForeground => FOREGROUND.scope(None, future).await,
+            Inherited::Shared(front) => FOREGROUND.scope(Some(front), future).await,
+        }
+    };
+    match context.job {
+        Some(job) => JOB_GROUP.scope(job, future).await,
+        None => future.await,
     }
 }
 

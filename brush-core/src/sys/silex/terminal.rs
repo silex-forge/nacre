@@ -132,8 +132,9 @@ pub fn move_to_foreground(pid: sys::process::ProcessId) -> Result<(), error::Err
 pub fn move_self_to_foreground() -> Result<(), std::io::Error> {
     // Une commande du premier plan ouvert vit encore (une étape suivante
     // qui n'a pas pu partir, `fg` dans un pipeline) : il est rendu à la
-    // fin du pipeline.
-    if sys::process::foreground_busy() {
+    // fin du pipeline. Dans un travail ou sous un premier plan fermé, il
+    // n'est pas au shell de cette tâche (voir sys::silex::process).
+    if !sys::process::shell_may_take_foreground() {
         return Ok(());
     }
     sys::process::no_job_wants_foreground();

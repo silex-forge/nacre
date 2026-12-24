@@ -21,6 +21,11 @@ pub(crate) use wasm as platform;
 pub(crate) mod silex;
 #[cfg(target_os = "silex")]
 pub(crate) use silex as platform;
+// Silex : la règle du premier plan est pure ; ses essais tournent aussi
+// sur l'hôte.
+#[cfg(all(test, not(target_os = "silex")))]
+#[path = "sys/silex/front.rs"]
+mod silex_front;
 
 #[cfg(not(unix))]
 pub(crate) mod stubs;

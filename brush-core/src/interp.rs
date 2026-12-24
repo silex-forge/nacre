@@ -826,7 +826,7 @@ impl Execute for ast::CoprocessCommand {
             .set_fd(OpenFiles::STDOUT_FD, stdout_writer.into());
 
         let body = self.body.clone();
-        let join_handle = shell.task_spawner().spawn(async move {
+        let coprocess = async move {
             let pipeline_context = PipelineExecutionContext {
                 shell: commands::ShellForCommand::ParentShell(&mut child_shell),
                 process_group_id: None,
@@ -838,13 +838,26 @@ impl Execute for ast::CoprocessCommand {
                 ExecutionWaitResult::Completed(result) => Ok(result),
                 ExecutionWaitResult::Stopped(_) => Ok(ExecutionResult::stopped()),
             }
-        });
+        };
 
-        let job = shell.jobs_mut().add_as_current(jobs::Job::new(
+        // Silex : le coprocessus est un travail, comme `&` : son groupe au
+        // terminal, sans premier plan (voir sys::silex::process).
+        #[cfg(target_os = "silex")]
+        let (group, coprocess) = {
+            let group = crate::sys::process::new_group();
+            (group, crate::sys::process::in_job_group(group, coprocess))
+        };
+
+        let join_handle = shell.task_spawner().spawn(coprocess);
+
+        let job = jobs::Job::new(
             [jobs::JobTask::Internal(join_handle)],
             format!("coproc {name}"),
             jobs::JobState::Running,
-        ));
+        );
+        #[cfg(target_os = "silex")]
+        let job = job.with_group(group);
+        let job = shell.jobs_mut().add_as_current(job);
         let job_id = job.id;
 
         // Fill out the fd variable.
@@ -2090,13 +2103,20 @@ fn setup_process_substitution(
     // Asynchronously spawn off the subshell; we intentionally don't block on its
     // completion.
     let subshell_cmd = subshell_cmd.to_owned();
-    shell.task_spawner().spawn(async move {
+    let substitution = async move {
         // Intentionally ignore the result of the subshell command.
         let _ = subshell_cmd
             .list
             .execute(&mut subshell, &child_params)
             .await;
-    });
+    };
+    // Silex : la substitution survit à la commande qui l'ouvre ; c'est un
+    // travail sans entrée dans la table des travaux, son groupe au terminal
+    // sans premier plan (voir sys::silex::process).
+    #[cfg(target_os = "silex")]
+    let substitution =
+        crate::sys::process::in_job_group(crate::sys::process::new_group(), substitution);
+    shell.task_spawner().spawn(substitution);
 
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an
     // available fd.

@@ -13,6 +13,7 @@ pub mod async_pipe;
 #[path = "wasm/env.rs"]
 pub(crate) mod env;
 pub use crate::sys::stubs::fd;
+pub(crate) mod front;
 pub(crate) mod fs;
 pub use crate::sys::stubs::input;
 pub(crate) mod network;
