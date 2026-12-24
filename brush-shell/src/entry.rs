@@ -711,6 +711,14 @@ pub(crate) fn get_event_config() -> Arc<tokio::sync::Mutex<Option<events::TraceE
     TRACE_EVENT_CONFIG.clone()
 }
 
+#[cfg_attr(
+    not(any(unix, windows)),
+    allow(
+        clippy::missing_const_for_fn,
+        clippy::unnecessary_wraps,
+        reason = "sans crossterm (Silex, wasm), rien à remettre"
+    )
+)]
 fn try_reset_terminal_to_defaults() -> Result<(), std::io::Error> {
     #[cfg(any(unix, windows))]
     {

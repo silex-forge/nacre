@@ -39,6 +39,10 @@ macro_rules! signals {
             }
 
             /// Rend le signal de ce nom (`SIGINT`).
+            #[allow(
+                clippy::should_implement_trait,
+                reason = "même API que le `Signal` des autres plateformes"
+            )]
             pub fn from_str(s: &str) -> Result<Self, error::Error> {
                 Self::ALL
                     .iter()
