@@ -6,15 +6,23 @@
 //! l'attend, puis sort avec son code).
 //!
 //! Les groupes vivent au terminal (`std::os::silex::tty`), en espace
-//! utilisateur ; le shell, premier inscrit, le mène :
+//! utilisateur ; le shell, meneur de la session, y attribue les places, et
+//! le terminal les numéros :
 //!
-//! - une commande de premier plan reste dans le groupe du shell, qui entend
-//!   donc `^C` avec elle et peut la tuer passé [`INTERRUPT_GRACE`] ;
-//! - un travail d'arrière-plan (`&`) reçoit un groupe neuf, que `^C`
-//!   n'atteint pas, et `kill %n` si ; `fg` le met au premier plan (`tcsetpgrp`), sans la mise
-//!   à mort de repli, le shell n'entendant plus `^C` (limite) ;
-//! - un groupe à rejoindre (les étapes d'un même travail) est donné tel
-//!   quel.
+//! - une commande de premier plan reste dans le groupe du shell, quelles
+//!   que soient ses redirections : le shell entend donc `^C` avec elle ;
+//!   un enfant qui n'entend pas les signaux (sans terminal) est tué passé
+//!   [`INTERRUPT_GRACE`], et un second `^C` dans ce délai tue tout enfant
+//!   de premier plan, même celui qui ignore `SIGINT` exprès (un shell
+//!   imbriqué), en le disant ;
+//! - un travail d'arrière-plan (`&`) a un numéro du shell (`FIRST_GROUP`
+//!   et suivants, donné dès sa création, avant tout processus) ; son
+//!   premier processus reçoit au terminal un groupe neuf
+//!   (`CommandExt::tty_new_group`), les suivants le rejoignent
+//!   (`CommandExt::tty_group`), et `kill %n` comme `fg` passent par la
+//!   correspondance entre les deux ; `^C` ne l'atteint pas, `fg` le met au
+//!   premier plan (`tcsetpgrp`), sans la mise à mort de repli, le shell
+//!   n'entendant plus `^C` (limite).
 //!
 //! De chaque enfant, le shell garde de quoi le signaler et le tuer
 //! (`ChildExt::signaller`), jusqu'à sa fin.
@@ -62,14 +70,45 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // commande survit au shell qui l'abandonne.
     let group = group_for(command.process_group);
     let mut cmd = compose_std_command(command)?;
-    if let Some(group) = group {
-        cmd.tty_group(group.unsigned_abs());
+    match group.map(|job| (job, terminal_group(job))) {
+        Some((_, Some(tty))) => {
+            cmd.tty_group(tty);
+        }
+        Some((_, None)) => {
+            cmd.tty_new_group();
+        }
+        None => {}
     }
-    let mut child = cmd.spawn()?;
+    let mut child = match cmd.spawn() {
+        // Le groupe du travail n'a plus de processus au terminal (`(a; b) &`
+        // : `a` a fini avant que `b` parte) : le terminal l'a oublié, un
+        // groupe neuf le remplace.
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && group.is_some_and(|job| terminal_group(job).is_some()) => {
+            // Au premier plan, le travail y reste avec son nouveau groupe.
+            if let Some(job) = group
+                && std::os::silex::tty::foreground().ok().flatten() == terminal_group(job)
+            {
+                let _ = job_to_foreground_later(job);
+            }
+            cmd.tty_new_group();
+            cmd.spawn()?
+        }
+        spawned => spawned?,
+    };
     let pid = ProcessId::try_from(child.id()).ok();
-    // Sans terminal, rien à signaler : l'enfant n'est pas suivi.
+    // Le groupe que le terminal a donné au premier processus du travail.
+    if let (Some(job), Some(tty)) = (group, child.tty_group()) {
+        remember(job, tty);
+    }
+    // Un enfant sans terminal n'entend pas les signaux : seul `kill` l'atteint.
+    let hears = child.tty_group().is_some();
     if let (Some(pid), Ok(signaller)) = (pid, child.signaller()) {
-        let tracked = Tracked { pid, group, signaller };
+        let tracked = Tracked {
+            pid,
+            group,
+            hears,
+            signaller,
+        };
         // Un signal levé sur son travail avant qu'il ne parte (`cmd & kill %1`).
         if let Some(group) = group {
             for number in take_pending(group) {
@@ -87,6 +126,11 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
             forget(pid);
         }
         let status = status??;
+        // Tué (`kill`, second `^C`, repli) : pas de code sous Silex ; le
+        // shell rend 137, comme un `SIGKILL` ailleurs.
+        if status.code().is_none() {
+            return Ok(ExecutionResult::new(128 + 9));
+        }
         Ok(ExecutionResult::from(std::process::Output {
             status,
             stdout: vec![],
@@ -99,8 +143,11 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
 /// Un enfant du shell, suivi jusqu'à sa fin.
 struct Tracked {
     pid: ProcessId,
-    /// Son groupe au terminal ; `None` : celui du shell.
+    /// Son travail (numéro du shell) ; `None` : le groupe du shell.
     group: Option<ProcessId>,
+    /// Inscrit au terminal : il entend les signaux (le fil de veille de sa
+    /// std).
+    hears: bool,
     signaller: Signaller,
 }
 
@@ -115,14 +162,101 @@ fn forget(pid: ProcessId) {
     children().retain(|c| c.pid != pid);
 }
 
-/// Les groupes neufs : au-dessus des identifiants de processus que le
-/// noyau donne aujourd'hui, sous `i32::MAX`.
+/// Les numéros de travail du shell : au-dessus des identifiants de
+/// processus que le noyau donne aujourd'hui, sous `i32::MAX`. Les groupes
+/// que le terminal attribue sont des numéros à part, montés de 1 : ils ne
+/// rejoignent ceux-ci qu'après un milliard de groupes (limite connue).
 pub(crate) const FIRST_GROUP: ProcessId = 0x4000_0000;
 static NEXT_GROUP: AtomicI32 = AtomicI32::new(FIRST_GROUP);
 
-/// Un groupe neuf, pour un travail d'arrière-plan.
+/// Un travail vivant du shell.
+struct Job {
+    /// Son numéro (`FIRST_GROUP` et suivants).
+    number: ProcessId,
+    /// Le groupe du terminal, une fois son premier processus lancé.
+    tty: Option<u32>,
+    /// Mis au premier plan (`fg`) avant d'avoir un groupe : son premier
+    /// processus le prendra.
+    wants_foreground: bool,
+}
+
+fn jobs() -> std::sync::MutexGuard<'static, Vec<Job>> {
+    static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+    JOBS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Un numéro neuf, pour un travail d'arrière-plan.
 pub(crate) fn new_group() -> ProcessId {
-    NEXT_GROUP.fetch_add(1, Ordering::Relaxed)
+    let number = NEXT_GROUP.fetch_add(1, Ordering::Relaxed);
+    jobs().push(Job {
+        number,
+        tty: None,
+        wants_foreground: false,
+    });
+    number
+}
+
+/// `job` est un travail vivant du shell.
+pub(crate) fn is_live_job(job: ProcessId) -> bool {
+    jobs().iter().any(|j| j.number == job)
+}
+
+/// Le groupe du terminal du travail `job`, si un processus l'a déjà reçu.
+pub(crate) fn terminal_group(job: ProcessId) -> Option<u32> {
+    jobs().iter().find(|j| j.number == job).and_then(|j| j.tty)
+}
+
+/// Met le travail `job` au premier plan : son groupe s'il en a un, sinon
+/// celui que son premier processus recevra (`fg` tapé avant qu'il parte).
+pub(crate) fn job_to_foreground(job: ProcessId) -> std::io::Result<()> {
+    let group = {
+        let mut jobs = jobs();
+        let Some(entry) = jobs.iter_mut().find(|j| j.number == job) else {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "pas de tel travail"));
+        };
+        entry.wants_foreground = entry.tty.is_none();
+        let tty = entry.tty;
+        drop(jobs);
+        tty
+    };
+    match group {
+        Some(group) => std::os::silex::tty::set_foreground(group),
+        None => Ok(()),
+    }
+}
+
+/// Le prochain groupe du travail `job` prendra le premier plan.
+fn job_to_foreground_later(job: ProcessId) -> bool {
+    jobs().iter_mut().find(|j| j.number == job).map(|j| j.wants_foreground = true).is_some()
+}
+
+/// Le premier plan revient au shell : aucun travail ne l'attend plus.
+pub(crate) fn no_job_wants_foreground() {
+    for job in jobs().iter_mut() {
+        job.wants_foreground = false;
+    }
+}
+
+fn remember(job: ProcessId, tty: u32) {
+    let wanted = {
+        let mut jobs = jobs();
+        let Some(entry) = jobs.iter_mut().find(|j| j.number == job) else {
+            return;
+        };
+        entry.tty = Some(tty);
+        let wanted = std::mem::take(&mut entry.wants_foreground);
+        drop(jobs);
+        wanted
+    };
+    if wanted {
+        let _ = std::os::silex::tty::set_foreground(tty);
+    }
+}
+
+/// Le travail `job` a fini : ni signal en attente, ni correspondance.
+fn finish_job(job: ProcessId) {
+    jobs().retain(|j| j.number != job);
+    pending().retain(|(g, _)| *g != job);
 }
 
 tokio::task_local! {
@@ -130,9 +264,12 @@ tokio::task_local! {
     static JOB_GROUP: ProcessId;
 }
 
-/// `job`, dont les commandes sont lancées dans le groupe `group`.
-pub(crate) fn in_job_group<F: Future>(group: ProcessId, job: F) -> impl Future<Output = F::Output> {
-    JOB_GROUP.scope(group, job)
+/// `job`, dont les commandes sont lancées dans le groupe `group` ; le
+/// travail fini, son numéro n'est plus valable.
+pub(crate) async fn in_job_group<F: Future>(group: ProcessId, job: F) -> F::Output {
+    let output = JOB_GROUP.scope(group, job).await;
+    finish_job(group);
+    output
 }
 
 /// La commande en cours vient d'un travail d'arrière-plan.
@@ -146,10 +283,11 @@ fn group_for(group: ProcessGroup) -> Option<ProcessId> {
     match group {
         // Dans un travail d'arrière-plan : son groupe, toujours.
         _ if job.is_some() => job,
-        // Au premier plan : avec le shell, qui entend ^C (voir le module).
-        ProcessGroup::New { take_foreground: true } | ProcessGroup::Inherit | ProcessGroup::NewSession => None,
-        ProcessGroup::New { take_foreground: false } => Some(new_group()),
-        ProcessGroup::Join(pgid) if pgid > 0 => Some(pgid),
+        // Au premier plan : avec le shell, qui entend ^C (voir le module),
+        // que l'entrée soit le terminal ou non (`cmd < fichier` demande
+        // un groupe sans le premier plan : il reste avec le shell).
+        ProcessGroup::New { .. } | ProcessGroup::Inherit | ProcessGroup::NewSession => None,
+        ProcessGroup::Join(pgid) if is_live_job(pgid) => Some(pgid),
         ProcessGroup::Join(_) => None,
         _ => None,
     }
@@ -219,12 +357,56 @@ pub(crate) fn signal_all(signal: Signal) {
     }
 }
 
-/// `^C` : les enfants de premier plan (ceux du groupe du shell) ont reçu
-/// `SIGINT` avec lui ; ceux qui vivent encore passé [`INTERRUPT_GRACE`] sont
-/// tués. Appelée sur le fil de veille de la std.
+/// Le dernier `^C` tapé et les enfants de premier plan qu'il visait, pour
+/// reconnaître le second : même délai, mêmes enfants (un `^C` sur une
+/// commande suivante, même tapé vite, est un premier).
+fn last_interrupt() -> std::sync::MutexGuard<'static, Option<(std::time::Instant, Vec<ProcessId>)>> {
+    static LAST: Mutex<Option<(std::time::Instant, Vec<ProcessId>)>> = Mutex::new(None);
+    LAST.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `^C` tapé : les enfants de premier plan (ceux du groupe du shell) qui
+/// entendent les signaux ont reçu `SIGINT` avec lui, et en font ce qu'ils
+/// veulent (l'ignorer est leur droit) ; ceux qui ne l'entendent pas sont
+/// tués passé [`INTERRUPT_GRACE`]. Un second `^C` dans ce délai tue tout
+/// enfant de premier plan, en le disant. Appelée sur le fil des actions de
+/// la std pour un `SIGINT` reçu : le `^C` du terminal, ou celui d'un
+/// parent (que la std ne distingue pas) ; pas pour `kill -INT $$`.
 pub(crate) fn interrupt_foreground() {
-    let pids: Vec<ProcessId> = children().iter().filter(|c| c.group.is_none()).map(|c| c.pid).collect();
-    if pids.is_empty() {
+    let now = std::time::Instant::now();
+    let foreground: Vec<(ProcessId, bool)> = children()
+        .iter()
+        .filter(|c| c.group.is_none())
+        .map(|c| (c.pid, c.hears))
+        .collect();
+    if foreground.is_empty() {
+        *last_interrupt() = None;
+        return;
+    }
+    let second = {
+        let mut last = last_interrupt();
+        let second = last.as_ref().is_some_and(|(t, pids)| {
+            now.duration_since(*t) < INTERRUPT_GRACE && foreground.iter().any(|(pid, _)| pids.contains(pid))
+        });
+        *last = if second {
+            None
+        } else {
+            Some((now, foreground.iter().map(|(pid, _)| *pid).collect()))
+        };
+        second
+    };
+    if second {
+        let _ = writeln!(
+            std::io::stderr(),
+            "brush: second ^C, the foreground command is killed"
+        );
+        for (pid, _) in foreground {
+            let _ = signal_child(pid, None);
+        }
+        return;
+    }
+    let deaf: Vec<ProcessId> = foreground.into_iter().filter(|(_, hears)| !hears).map(|(pid, _)| pid).collect();
+    if deaf.is_empty() {
         return;
     }
     let _ = std::thread::Builder::new()
@@ -232,7 +414,7 @@ pub(crate) fn interrupt_foreground() {
         .stack_size(64 * 1024)
         .spawn(move || {
             std::thread::sleep(INTERRUPT_GRACE);
-            for pid in pids {
+            for pid in deaf {
                 let _ = signal_child(pid, None);
             }
         });

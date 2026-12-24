@@ -2,6 +2,35 @@ use std::io::Write;
 
 use brush_core::{ExecutionResult, builtins, jobs, sys};
 
+/// Gives the terminal's foreground back to the shell when dropped, so that a
+/// failing wait cannot leave the shell in the background. The job was given
+/// the terminal whether or not the shell is interactive (when there is one
+/// to give, see `Job::move_to_foreground`), so it is always given back.
+struct ShellForeground {
+    pending: bool,
+}
+
+impl ShellForeground {
+    const fn new() -> Self {
+        Self { pending: true }
+    }
+
+    /// Gives the foreground back now, reporting a failure.
+    fn give_back(mut self) -> Result<(), brush_core::Error> {
+        self.pending = false;
+        sys::terminal::move_self_to_foreground()?;
+        Ok(())
+    }
+}
+
+impl Drop for ShellForeground {
+    fn drop(&mut self) {
+        if self.pending {
+            let _ = sys::terminal::move_self_to_foreground();
+        }
+    }
+}
+
 /// Move a specified job to the foreground.
 #[derive(winnow_args::Args)]
 #[arg(disable_help_short, disable_version_flag, disable_help_subcommand)]
@@ -22,18 +51,17 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
     ) -> Result<brush_core::ExecutionResult, Self::Error> {
         let mut stdout = context.stdout();
 
-        // Read interactive option before taking mutable borrow on jobs
-        let is_interactive = context.shell.options().interactive;
-
         if let Some(job_spec) = &self.job_spec {
             if let Some(job) = context.shell.jobs_mut().resolve_job_spec(job_spec) {
+                // Le premier plan revient au shell sur tous les chemins,
+                // échec de la reprise ou de l'attente compris.
+                let restore = ShellForeground::new();
                 job.move_to_foreground()?;
                 writeln!(stdout, "{}", job.command_line)?;
 
-                let result = job.wait().await?;
-                if is_interactive {
-                    sys::terminal::move_self_to_foreground()?;
-                }
+                let result = job.wait().await;
+                restore.give_back()?;
+                let result = result?;
 
                 if matches!(job.state, jobs::JobState::Stopped) {
                     // N.B. We use the '\r' to overwrite any ^Z output.
@@ -53,13 +81,15 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for FgCommand {
             }
         } else {
             if let Some(job) = context.shell.jobs_mut().current_job_mut() {
+                // Le premier plan revient au shell sur tous les chemins,
+                // échec de la reprise ou de l'attente compris.
+                let restore = ShellForeground::new();
                 job.move_to_foreground()?;
                 writeln!(stdout, "{}", job.command_line)?;
 
-                let result = job.wait().await?;
-                if is_interactive {
-                    sys::terminal::move_self_to_foreground()?;
-                }
+                let result = job.wait().await;
+                restore.give_back()?;
+                let result = result?;
 
                 if matches!(job.state, jobs::JobState::Stopped) {
                     // N.B. We use the '\r' to overwrite any ^Z output.

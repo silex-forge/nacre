@@ -23,6 +23,12 @@ impl<SE: extensions::ShellExtensions, S: shell_builder::IsComplete> ShellBuilder
         // Construct the shell.
         let mut shell = Shell::new(options)?;
 
+        // Silex : les actions des signaux posées dès le départ, avant le
+        // profil et la première commande (sinon ^C tue un shell interactif
+        // jusqu'à sa première commande externe).
+        #[cfg(target_os = "silex")]
+        crate::sys::signal::sync_actions(&shell);
+
         // Load profiles/configuration (and then history), unless skipped. Callers that skip
         // both are expected to call `load_config` themselves before needing history.
         if !profile.skip() || !rc.skip() {

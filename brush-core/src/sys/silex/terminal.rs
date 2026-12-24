@@ -106,12 +106,19 @@ pub fn get_foreground_pid() -> Option<sys::process::ProcessId> {
         .and_then(|g| sys::process::ProcessId::try_from(g).ok())
 }
 
-/// Met le groupe `pid` au premier plan (meneur de session seul).
+/// Met le groupe `pid` au premier plan (meneur de session seul) : un
+/// numéro de travail du shell devient le groupe que le terminal a donné à
+/// ses processus ; un travail encore sans processus prendra le premier plan
+/// avec son premier processus.
 ///
 /// # Arguments
 ///
-/// * `pid` - Le groupe.
+/// * `pid` - Le groupe, ou le numéro d'un travail.
 pub fn move_to_foreground(pid: sys::process::ProcessId) -> Result<(), error::Error> {
+    if sys::process::is_live_job(pid) {
+        sys::process::job_to_foreground(pid)?;
+        return Ok(());
+    }
     let group = u32::try_from(pid)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "groupe négatif"))?;
     tty::set_foreground(group)?;
@@ -121,6 +128,7 @@ pub fn move_to_foreground(pid: sys::process::ProcessId) -> Result<(), error::Err
 /// Met le groupe de ce processus au premier plan, s'il a un terminal et le
 /// mène ; sinon rien.
 pub fn move_self_to_foreground() -> Result<(), std::io::Error> {
+    sys::process::no_job_wants_foreground();
     if let Ok(group) = tty::group() {
         let _ = tty::set_foreground(group);
     }

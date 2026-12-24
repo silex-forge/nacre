@@ -155,20 +155,30 @@ const fn bit(number: u32) -> u32 {
     if number < 32 { 1 << number } else { 0 }
 }
 
-/// L'action posée chez la std : appelée sur son fil de veille.
+/// L'action posée chez la std : appelée sur son fil des actions, pour un
+/// signal venu du terminal ou d'un parent.
 fn on_signal(number: u32) {
-    PENDING.fetch_or(bit(number), Ordering::AcqRel);
+    note(number);
     if number == Signal::SIGINT as u32 {
-        INTERRUPTS.fetch_add(1, Ordering::AcqRel);
         super::process::interrupt_foreground();
     }
     wake().notify_waiters();
 }
 
+/// Le signal `number` noté, traité après la commande en cours.
+fn note(number: u32) {
+    PENDING.fetch_or(bit(number), Ordering::AcqRel);
+    if number == Signal::SIGINT as u32 {
+        INTERRUPTS.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 /// Lève `signal` dans ce processus même (`kill -TERM $$`) : noté, traité
-/// après la commande en cours.
+/// après la commande en cours ; pas un `^C` du terminal, il ne touche pas
+/// aux enfants de premier plan.
 fn raise_self(signal: Signal) {
-    on_signal(signal as u32);
+    note(signal as u32);
+    wake().notify_waiters();
 }
 
 /// Attend un `^C` (un `SIGINT` venu après l'appel).
@@ -327,7 +337,7 @@ pub fn kill_process(pid: sys::process::ProcessId, signal: traps::TrapSignal) -> 
 ///
 /// * `pgid` - Le groupe.
 pub(crate) fn check_process_group_signalable(pgid: sys::process::ProcessId) -> Result<(), error::Error> {
-    if super::process::group_has_children(pgid) || pgid >= super::process::FIRST_GROUP {
+    if super::process::group_has_children(pgid) || super::process::is_live_job(pgid) {
         Ok(())
     } else {
         Err(error::ErrorKind::FailedToSendSignal.into())
@@ -345,8 +355,9 @@ pub(crate) fn kill_process_group(
     signal: traps::TrapSignal,
 ) -> Result<(), error::Error> {
     let number = delivered(signal)?;
-    // Les groupes neufs sont ceux des travaux du shell (voir `process`).
-    let job = pgid >= super::process::FIRST_GROUP;
+    // Les numéros de travail vivants (voir `process`) : un signal levé
+    // avant le premier processus attend, borné par la vie du travail.
+    let job = super::process::is_live_job(pgid);
     if super::process::signal_group(pgid, number, job) {
         Ok(())
     } else {
