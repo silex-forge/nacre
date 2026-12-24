@@ -127,7 +127,8 @@ fn set_umask(value: ModeT) -> Result<(), brush_core::Error> {
 #[cfg(unix)]
 fn set_umask(value: ModeT) -> Result<(), brush_core::Error> {
     // value of mode_t can be platform dependent
-    let mode = nix::sys::stat::Mode::from_bits(value).ok_or_else(|| brush_core::ErrorKind::InvalidUmask)?;
+    let mode = nix::sys::stat::Mode::from_bits(value)
+        .ok_or_else(|| brush_core::ErrorKind::InvalidUmask)?;
     nix::sys::stat::umask(mode);
     Ok(())
 }

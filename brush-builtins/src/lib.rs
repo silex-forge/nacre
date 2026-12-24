@@ -77,7 +77,10 @@ mod let_;
 mod mapfile;
 #[cfg(feature = "builtin.popd")]
 mod popd;
-#[cfg(all(feature = "builtin.printf", any(unix, windows, target_os = "wasi", target_os = "silex")))]
+#[cfg(all(
+    feature = "builtin.printf",
+    any(unix, windows, target_os = "wasi", target_os = "silex")
+))]
 mod printf;
 #[cfg(feature = "builtin.pushd")]
 mod pushd;
@@ -119,12 +122,12 @@ mod unset;
 #[cfg(feature = "builtin.wait")]
 mod wait;
 
-#[cfg(target_os = "silex")]
-mod silex;
 mod builder;
 mod factory;
 #[cfg(any(feature = "builtin.command", feature = "builtin.type"))]
 mod lookup;
+#[cfg(target_os = "silex")]
+mod silex;
 mod unimp;
 
 pub use builder::ShellBuilderExt;
