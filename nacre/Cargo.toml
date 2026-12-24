@@ -1,0 +1,33 @@
+[package]
+name = "nacre"
+description = "Nacre : le shell brush porté sur Silex"
+# La version du port, tenue à part de celles des crates de brush
+# (journal : CHANGELOG-NACRE.md à la racine).
+version = "0.1.0"
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+readme = "../README.md"
+repository = "https://github.com/silex-forge/nacre"
+rust-version = "1.95.0"
+publish = false
+
+[[bin]]
+name = "nacre"
+path = "src/main.rs"
+bench = false
+
+[features]
+default = ["brush-shell/default"]
+basic = ["brush-shell/basic"]
+minimal = ["brush-shell/minimal"]
+reedline = ["brush-shell/reedline"]
+vt = ["brush-shell/vt"]
+
+[lints]
+workspace = true
+
+[dependencies]
+brush-shell = { version = "^0.5.0", path = "../brush-shell", default-features = false }

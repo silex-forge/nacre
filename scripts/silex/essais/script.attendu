@@ -1,0 +1,26 @@
+bonjour monde
+/Documents
+lu ligne1
+lu ligne2
+i=1
+deux
+i=3
+f a
+code 3
+et
+ou
+sub
+stitution
+42
+tube interne a
+quick
+externe 0
+externe 7
+> args un deux
+> env PYRITE=exporte
+> cwd /Documents
+> stdin
+to stderr
+copie ligne1
+copie ligne2
+absent 127

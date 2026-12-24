@@ -149,6 +149,40 @@ impl CommandLineArgs {
     }
 }
 
+/// Pile du fil qui porte le shell sous Silex : le fil principal n'y a que
+/// 256 Kio (64 pages, fixées par le noyau), que la récursion de l'évaluation
+/// arithmétique ou des fonctions déborde avant les limites de bash. La pile
+/// est débitée d'un coup au quota du processus.
+#[cfg(target_os = "silex")]
+const SILEX_STACK: usize = 2 << 20;
+
+/// Runs the shell (see [`run`]) on a thread whose stack is deep enough for it:
+/// the calling thread everywhere but on Silex, where the main thread's stack
+/// is too small and the shell gets a thread of its own.
+pub fn run_on_shell_thread() {
+    #[cfg(target_os = "silex")]
+    {
+        let shell = std::thread::Builder::new()
+            .name("shell".into())
+            .stack_size(SILEX_STACK)
+            .spawn(run);
+        match shell.map(std::thread::JoinHandle::join) {
+            Ok(Ok(())) => {}
+            // La panique a déjà été dite ; même code que celle du fil principal.
+            Ok(Err(_)) => std::process::exit(101),
+            Err(err) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "error: no thread to run the shell on: {err}"
+                );
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(not(target_os = "silex"))]
+    run();
+}
+
 /// Main entry point for the `brush` shell.
 pub fn run() {
     //

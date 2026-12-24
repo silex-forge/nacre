@@ -1,3 +1,49 @@
+# Nacre
+
+**Nacre est le shell de Silex** : le port de [brush](https://github.com/reubeno/brush),
+shell compatible bash écrit en Rust, sur le système d'exploitation Silex
+(micro-noyau Basalte, bibliothèque standard de Rust fournie par Pyrite). Le
+binaire s'appelle `nacre`.
+
+- **D'où il vient** : ce dépôt est un fork de brush (MIT, « Copyright (c) 2024
+  reuben olinsky », fichier [`LICENSE`](LICENSE) gardé tel quel), à la révision
+  amont `e998e37c`. Le port ajoute une plateforme `target_os = "silex"`
+  (`brush-core/src/sys/silex/`), la crate `nacre` et `scripts/silex/` ; les
+  autres plateformes de brush ne changent pas, et les versions de ses crates
+  non plus.
+- **Version du port** : celle de la crate `nacre` ; journal dans
+  [`CHANGELOG-NACRE.md`](CHANGELOG-NACRE.md).
+- **Détail** : [`docs/silex/port.md`](docs/silex/port.md) (ce que brush demande
+  au système, ce que Silex offre, construction, essais).
+
+## État sur Silex (0.1.0)
+
+Ce qui marche, essayé sous QEMU : `nacre -c`, scripts, variables, fonctions,
+`if`/`for`/`while`/`case`, arithmétique, redirections vers et depuis des
+fichiers, tubes et substitutions de commande **entre commandes intégrées**,
+lancement d'un programme externe (arguments, environnement, dossier courant,
+code de retour), `exec` (simulé) ; en interactif sur un terminal : invite,
+édition de ligne, historique en mémoire, `^C`, `trap`, travaux (`&`, `jobs`,
+`fg`, `kill`, `wait`). 1628 des 1674 cas de compatibilité de brush que bash
+mène sans outil externe donnent le même résultat que bash.
+
+Ce qui ne marche pas encore :
+
+- **un tube vers ou depuis un programme externe** (`ls | wc`, `x=$(ls)`) :
+  refusé (« tuyaux : attend le noyau ») tant que la bibliothèque standard de
+  Silex n'a pas de tubes anonymes ;
+- les descripteurs 3 et plus donnés à un programme ;
+- `^Z`, `bg`, `suspend` (pas d'arrêt d'un processus) ; `ulimit` ;
+- les signaux autres que `HUP`, `INT`, `QUIT`, `TERM`, `WINCH` ;
+- l'éditeur de ligne `reedline` (restent `vt`, `basic` et `minimal`).
+
+Sur l'hôte (Linux, macOS, Windows), le dépôt se construit et s'essaie comme
+brush, sans rien de Silex : `cargo build`, `cargo test`.
+
+Ce qui suit est le README de brush, inchangé.
+
+---
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/reubeno/brush/737dd57e3fec83448a0358b7099b5ae305e9a853/docs/extras/brand/brush-wordmark-white.svg">

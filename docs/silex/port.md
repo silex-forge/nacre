@@ -122,7 +122,28 @@ attendre la fin ».
 - les tubes du noyau (point 1 ci-dessus) et les descripteurs hérités ;
 - le parallélisme : un seul fil pour l'interprète.
 
-## 6. Suites
+## 6. Construire et essayer
+
+Sur l'hôte, rien de Silex n'est demandé : `cargo build`, `cargo test`,
+comme brush.
+
+Pour Silex, avec un dépôt de Pyrite (0.21.0 au moins) qui a posé sa `std`
+corrigée (`scripts/std.sh`), sa `getrandom` corrigée (`scripts/crates.sh`)
+et les prérequis de `scripts/silex-run.sh` :
+
+| Commande (`PYRITE=<dépôt de Pyrite>` devant chacune) | Ce qu'elle fait |
+|---|---|
+| `scripts/silex/construire.sh [check\|build\|clippy]` | `nacre` pour `x86_64-unknown-silex`, chaîne épinglée par Pyrite, `-Zbuild-std` ; la `getrandom` corrigée est donnée par `--config`, et `Cargo.lock` est remis tel qu'il était |
+| `scripts/silex/lancer.sh <arguments>` ou `--script <fichier>` | `nacre` sous QEMU, avec `std-enfant` de Pyrite comme programme externe |
+| `scripts/silex/essais.sh` | `-c 'echo bonjour'`, puis `essais/script.sh` : variables, `cd`, redirections, boucles, fonctions, `&&`/`||`, substitution de commande et tube entre commandes intégrées, `export`, programme externe (arguments, environnement, dossier, entrée et sorties vers des fichiers, code de retour), commande absente (127), code de sortie du script |
+| `scripts/silex/compat.sh` | les cas de compatibilité de brush que bash mène sans outil externe, comparés à bash |
+| `scripts/silex/demo-tty.sh` | `nacre` interactif devant le faux terminal de Pyrite : invite, historique, `^C`, `^\`, `trap`, `kill`, `fg`, coprocessus, substitutions, `exec` |
+| `scripts/silex/verifie-premier-plan.sh`, `verifie-mentions.sh` | contrôles de sources (sans Pyrite) |
+
+Résultats de la version 0.1.0 : voir `CHANGELOG-NACRE.md`.
+
+## 7. Suites
+
 
 Contrôle des tâches (`fg`/`bg` d'un travail arrêté), complétion, édition de
 ligne riche : pas traités ici.

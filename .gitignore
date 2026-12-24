@@ -2,3 +2,8 @@ target/
 mutants.out*/
 __pycache__/
 .pytest_cache/
+
+# Nacre : produits de scripts/silex/compat.sh
+/scripts/silex/compat/cases.bin
+/scripts/silex/compat/travail/
+/scripts/silex/compat/porteur/target/
