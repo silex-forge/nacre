@@ -46,6 +46,11 @@ tracing = "0.1.44"
 [target.'cfg(target_family = "wasm")'.dependencies]
 tokio = { version = "1.52.3", features = ["io-util", "macros", "rt", "sync"] }
 
+# Silex : pas de mio (ni réseau, ni signaux, ni tokio::process) ; les
+# processus passent par std::process (voir src/sys/silex/process.rs).
+[target.'cfg(target_os = "silex")'.dependencies]
+tokio = { version = "1.52.3", features = ["io-util", "macros", "rt", "sync"] }
+
 [target.'cfg(target_os = "wasi")'.dependencies]
 rustix = { version = "1.1.6", features = ["fs"] }
 

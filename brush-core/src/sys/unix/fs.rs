@@ -339,6 +339,12 @@ pub(crate) const fn resolve_executable_path(path: PathBuf, _working_dir: &Path) 
     path
 }
 
+/// Resolves a command name that no `PATH` directory holds: Unix programs are
+/// all on `PATH`.
+pub(crate) const fn resolve_platform_command(_name: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

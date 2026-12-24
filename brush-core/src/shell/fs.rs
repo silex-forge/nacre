@@ -210,6 +210,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             ))
         } else {
             self.resolve_command_in_path_using_cache(name)
+                .or_else(|| crate::sys::fs::resolve_platform_command(name))
         }
     }
 

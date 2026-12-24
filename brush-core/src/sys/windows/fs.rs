@@ -474,3 +474,9 @@ mod tests {
         assert!(resolve_executable(path).is_none());
     }
 }
+
+/// Resolves a command name that no `PATH` directory holds: Windows programs
+/// are all on `PATH`.
+pub(crate) const fn resolve_platform_command(_name: &str) -> Option<PathBuf> {
+    None
+}

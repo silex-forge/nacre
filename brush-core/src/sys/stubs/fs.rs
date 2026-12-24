@@ -144,3 +144,11 @@ pub(crate) fn resolve_executable_path(
 ) -> std::path::PathBuf {
     path
 }
+
+/// Resolves a command name that no `PATH` directory holds, from wherever else
+/// the platform keeps programs.
+///
+/// Platforms with nowhere else to look return `None`.
+pub(crate) const fn resolve_platform_command(_name: &str) -> Option<std::path::PathBuf> {
+    None
+}

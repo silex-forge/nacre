@@ -26,6 +26,13 @@ pub trait Stream: std::io::Read + std::io::Write + Send + Sync {
     /// is not supported or if it fails.
     #[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
     fn try_borrow_as_fd(&self) -> Result<std::os::fd::BorrowedFd<'_>, error::Error>;
+
+    /// Returns true if the stream is the null device (it discards what's
+    /// written and reads as empty), which platforms without one emulate: a
+    /// process given it as a standard stream gets the platform's null stream.
+    fn is_null(&self) -> bool {
+        false
+    }
 }
 
 /// Represents a file open in a shell context.

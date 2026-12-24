@@ -17,6 +17,11 @@ pub(crate) mod wasm;
 #[cfg(target_family = "wasm")]
 pub(crate) use wasm as platform;
 
+#[cfg(target_os = "silex")]
+pub(crate) mod silex;
+#[cfg(target_os = "silex")]
+pub(crate) use silex as platform;
+
 #[cfg(not(unix))]
 pub(crate) mod stubs;
 

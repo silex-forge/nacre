@@ -37,6 +37,8 @@ rust_2018_idioms = { level = "deny", priority = -1 }
 unnameable_types = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unused_attributes = "deny"
+# Silex (target_os = "silex") : cible de Pyrite, inconnue de rustc ailleurs.
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(target_os, values("silex"))'] }
 unused_lifetimes = "deny"
 unused_macro_rules = "deny"
 # For now we allow unknown lints so we can opt into warnings that don't exist on the
