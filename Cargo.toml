@@ -132,3 +132,8 @@ panic = "abort"
 [profile.bench]
 inherits = "release"
 strip = "debuginfo"
+
+# Silex : getrandom 0.4.4 corrigée par Pyrite (scripts/crates.sh), liée
+# sous target/silex par les scripts de construction (variable PYRITE).
+[patch.crates-io]
+getrandom = { path = "target/silex/getrandom-0.4.4" }
