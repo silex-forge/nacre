@@ -95,7 +95,9 @@ pub const fn get_parent_process_id() -> Option<sys::process::ProcessId> {
 
 /// Le groupe de ce processus au terminal.
 pub fn get_process_group_id() -> Option<sys::process::ProcessId> {
-    tty::group().ok().and_then(|g| sys::process::ProcessId::try_from(g).ok())
+    tty::group()
+        .ok()
+        .and_then(|g| sys::process::ProcessId::try_from(g).ok())
 }
 
 /// Le groupe de premier plan du terminal.

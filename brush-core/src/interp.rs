@@ -622,6 +622,16 @@ async fn wait_for_pipeline_processes_and_update_status(
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
 
+    // Silex : les groupes au terminal du pipeline, rendus à sa fin.
+    #[cfg(target_os = "silex")]
+    let pipeline_groups: Vec<sys::process::ProcessId> = process_spawn_results
+        .iter()
+        .filter_map(|spawned| match spawned {
+            ExecutionSpawnResult::StartedProcess(child) => child.pgid(),
+            _ => None,
+        })
+        .collect();
+
     while let Some(child) = process_spawn_results.pop_front() {
         let wait_result = if !stopped_children.is_empty() {
             child.poll().await?
@@ -661,8 +671,15 @@ async fn wait_for_pipeline_processes_and_update_status(
         }
     }
 
-    if shell.options().interactive {
+    // Silex : le shell qui mène la session reprend le premier plan, qu'il
+    // soit interactif ou non (ses commandes de premier plan l'ont pris), et
+    // le terminal rend ce qui restait du pipeline.
+    if shell.options().interactive || cfg!(target_os = "silex") {
         sys::terminal::move_self_to_foreground()?;
+    }
+    #[cfg(target_os = "silex")]
+    for pgid in pipeline_groups {
+        sys::process::pipeline_done(pgid);
     }
 
     // If there were stopped jobs, then encapsulate the pipeline as a managed job and hand it

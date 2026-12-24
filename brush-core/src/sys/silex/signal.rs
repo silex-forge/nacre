@@ -17,9 +17,12 @@
 //! - lève les signaux chez ses propres enfants et travaux (`kill`), par ce
 //!   que la std lui garde de chacun (voir [`super::process`]) ; `SIGKILL`
 //!   les tue ;
-//! - sur `^C`, laisse à l'enfant de premier plan [`INTERRUPT_GRACE`] pour
-//!   finir de lui-même, puis le tue : l'interruption est coopérative (un
-//!   programme sans le fil de veille de la std ne l'entend pas).
+//! - n'entend `^C` que lorsqu'il est au premier plan : à l'invite, ou
+//!   pendant une commande qui n'est pas inscrite au terminal (sans
+//!   terminal, elle n'a pas pris le premier plan) ; celle-ci, qui ne peut
+//!   pas l'entendre, est tuée passé [`INTERRUPT_GRACE`]. Une commande
+//!   inscrite a son groupe au premier plan : `^C` va à elle seule, qui en
+//!   décide (comme sous POSIX).
 //!
 //! Les autres signaux de POSIX n'ont que leurs noms et numéros (ceux de
 //! Linux), pour que `trap` les enregistre et les montre comme bash ; ils ne
@@ -38,7 +41,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::{ExecutionControlFlow, ExecutionParameters, ExecutionResult, error, extensions, sys, traps};
+use crate::{
+    ExecutionControlFlow, ExecutionParameters, ExecutionResult, error, extensions, sys, traps,
+};
 
 macro_rules! signals {
     ($($name:ident = $number:literal),+ $(,)?) => {
@@ -129,13 +134,18 @@ signals! {
     SIGSYS = 31,
 }
 
-/// Le délai laissé à l'enfant de premier plan, après `^C`, pour finir de
-/// lui-même ; il est tué ensuite.
+/// Le délai laissé, après `^C`, à un enfant de premier plan qui ne
+/// l'entend pas (sans terminal) ; il est tué ensuite.
 pub const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 
 /// Les signaux que le terminal porte, et que le shell suit (`SIGWINCH`
 /// garde l'action de la std : ignoré).
-const FOLLOWED: [Signal; 4] = [Signal::SIGHUP, Signal::SIGINT, Signal::SIGQUIT, Signal::SIGTERM];
+const FOLLOWED: [Signal; 4] = [
+    Signal::SIGHUP,
+    Signal::SIGINT,
+    Signal::SIGQUIT,
+    Signal::SIGTERM,
+];
 
 /// Les signaux reçus, pas encore traités (un bit par numéro).
 static PENDING: AtomicU32 = AtomicU32::new(0);
@@ -252,7 +262,11 @@ pub(crate) async fn deliver_pending(
             continue;
         }
         let trap = traps::TrapSignal::Signal(signal);
-        match shell.traps().get_handler(trap).map(|h| h.command.is_empty()) {
+        match shell
+            .traps()
+            .get_handler(trap)
+            .map(|h| h.command.is_empty())
+        {
             Some(true) => {}
             Some(false) => {
                 let result = shell.invoke_trap_handler(trap, params).await?;
@@ -286,7 +300,11 @@ fn delivered(signal: traps::TrapSignal) -> Result<Option<u32>, error::Error> {
     match signal {
         traps::TrapSignal::Signal(Signal::SIGKILL) => Ok(None),
         traps::TrapSignal::Signal(
-            s @ (Signal::SIGHUP | Signal::SIGINT | Signal::SIGQUIT | Signal::SIGTERM | Signal::SIGWINCH),
+            s @ (Signal::SIGHUP
+            | Signal::SIGINT
+            | Signal::SIGQUIT
+            | Signal::SIGTERM
+            | Signal::SIGWINCH),
         ) => Ok(Some(s as u32)),
         _ => Err(error::ErrorKind::NotSupportedOnThisPlatform(
             "ce signal : Silex ne porte que HUP, INT, QUIT, TERM, WINCH et KILL",
@@ -315,7 +333,10 @@ pub fn check_signalable(pid: sys::process::ProcessId) -> Result<(), error::Error
 ///
 /// * `pid` - Le processus.
 /// * `signal` - Le signal.
-pub fn kill_process(pid: sys::process::ProcessId, signal: traps::TrapSignal) -> Result<(), error::Error> {
+pub fn kill_process(
+    pid: sys::process::ProcessId,
+    signal: traps::TrapSignal,
+) -> Result<(), error::Error> {
     let number = delivered(signal)?;
     if super::process::is_own(pid) {
         match (number, signal) {
@@ -336,7 +357,9 @@ pub fn kill_process(pid: sys::process::ProcessId, signal: traps::TrapSignal) -> 
 /// # Arguments
 ///
 /// * `pgid` - Le groupe.
-pub(crate) fn check_process_group_signalable(pgid: sys::process::ProcessId) -> Result<(), error::Error> {
+pub(crate) fn check_process_group_signalable(
+    pgid: sys::process::ProcessId,
+) -> Result<(), error::Error> {
     if super::process::group_has_children(pgid) || super::process::is_live_job(pgid) {
         Ok(())
     } else {
