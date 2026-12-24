@@ -15,7 +15,7 @@ use crate::{
 /// sequences, including hosts where the shell can't control the terminal through
 /// the platform and instead supplies a [`Terminal`] of its own.
 ///
-/// Its default terminal, [`StdTerminal`], works only on Unix: the Windows console
+/// Its default terminal, [`StdTerminal`], works only on Unix and Silex: the Windows console
 /// sends keys as bytes only in a mode that it doesn't set, and WASI has no raw
 /// mode. Elsewhere, reading a line from a terminal fails, unless the host
 /// supplies a [`Terminal`] that can switch to raw mode.

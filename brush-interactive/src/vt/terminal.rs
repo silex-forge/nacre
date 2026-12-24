@@ -104,8 +104,8 @@ impl<T: Terminal> Drop for RawMode<'_, T> {
 }
 
 /// A [`Terminal`] for the process's own controlling terminal, controlled through
-/// the platform's terminal APIs. Only on Unix can it switch to raw mode;
-/// elsewhere, [`Terminal::enable_raw_mode`] fails.
+/// the platform's terminal APIs. Only on Unix and Silex can it switch to raw
+/// mode; elsewhere, [`Terminal::enable_raw_mode`] fails.
 #[derive(Default)]
 pub struct StdTerminal {
     mode: Option<brush_core::terminal::AutoModeGuard>,
@@ -116,7 +116,8 @@ impl Terminal for StdTerminal {
         // Only a Unix terminal can be set to send keys as bytes, unechoed: the
         // Windows console sends them only in a mode brush doesn't set, and WASI
         // has no raw mode. Fail, rather than edit with the terminal echoing keys.
-        if !cfg!(unix) {
+        // Silex's terminal (Pyrite's `std::os::silex::tty`) has a raw mode.
+        if !cfg!(any(unix, target_os = "silex")) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
                 "the terminal can't be switched to raw mode on this platform",

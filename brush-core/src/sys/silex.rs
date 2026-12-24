@@ -1,7 +1,9 @@
 //! Plateforme Silex.
 //!
-//! Silex n'est ni Unix ni Windows : pas de `fork`, pas de signaux, pas de
-//! groupes de processus, pas de mio. Le shell y tourne sur le moteur tokio à
+//! Silex n'est ni Unix ni Windows : pas de `fork`, pas de signaux dans le
+//! noyau, pas de mio. Le terminal (poignée `tty` de la std de Pyrite) porte
+//! les réglages, la taille, les groupes et le premier plan (voir
+//! [`terminal`]). Le shell y tourne sur le moteur tokio à
 //! un seul fil, comme sous wasm, dont il reprend les tuyaux en mémoire (entre
 //! commandes intégrées du même processus), l'environnement et les fichiers.
 //! Les commandes externes passent par `std::process` (voir [`process`]).
@@ -22,7 +24,7 @@ pub use crate::sys::stubs::resource;
 pub mod signal;
 #[path = "wasm/tasks.rs"]
 pub(crate) mod tasks;
-pub use crate::sys::stubs::terminal;
+pub mod terminal;
 pub(crate) mod users;
 
 /// Erreurs propres à la plateforme.

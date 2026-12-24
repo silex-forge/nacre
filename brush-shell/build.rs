@@ -9,6 +9,8 @@ fn main() {
     let families = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
     let unix = families.split(',').any(|family| family == "unix");
     let windows = families.split(',').any(|family| family == "windows");
+    // Silex : le terminal de la std de Pyrite passe en mode brut.
+    let silex = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "silex");
     let feature = |name: &str| std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some();
 
     let backends = [
@@ -20,8 +22,9 @@ fn main() {
         // Windows console sends keys as bytes only in a mode brush doesn't set,
         // and WASI has no API for raw mode. (brush-interactive's `VtInputBackend`
         // itself builds for every target, for hosts that supply a `Terminal`.)
-        ("vt_backend", feature("VT") && unix),
-        ("basic_backend", feature("BASIC") && unix),
+        // Silex's terminal switches to raw mode too.
+        ("vt_backend", feature("VT") && (unix || silex)),
+        ("basic_backend", feature("BASIC") && (unix || silex)),
         ("minimal_backend", feature("MINIMAL")),
     ];
     for (cfg, offered) in backends {
