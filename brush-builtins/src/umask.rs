@@ -1,8 +1,14 @@
-use brush_core::{ErrorKind, ExecutionResult, builtins};
+use brush_core::{ExecutionResult, builtins};
 use cfg_if::cfg_if;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 use nix::sys::stat::Mode;
 use std::io::Write;
+
+#[cfg(unix)]
+type ModeT = nix::sys::stat::mode_t;
+/// Silex n'a pas de bits de droits : le masque n'est qu'une valeur gardée.
+#[cfg(target_os = "silex")]
+type ModeT = u32;
 
 /// Manage the process umask.
 #[derive(winnow_args::Args)]
@@ -34,7 +40,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for UmaskCommand {
             if mode.starts_with(|c: char| c.is_ascii_digit()) {
                 // Like bash, take any mode that starts with a digit as octal, and refuse
                 // one with a digit that isn't octal or a value past 07777.
-                let parsed = brush_core::int_utils::parse::<nix::sys::stat::mode_t>(mode, 8)
+                let parsed = brush_core::int_utils::parse::<ModeT>(mode, 8)
                     .ok()
                     .filter(|value| *value <= 0o7777);
 
@@ -92,6 +98,15 @@ cfg_if! {
             let umask = procfs::process::Process::myself().ok().and_then(|me| me.status().ok()).and_then(|status| status.umask);
             umask.ok_or_else(|| brush_core::ErrorKind::InvalidUmask.into())
         }
+    } else if #[cfg(target_os = "silex")] {
+        /// Le masque du processus, sans effet sur les fichiers de Silex, qui
+        /// n'ont pas de bits de droits ; 022 au départ, comme ailleurs.
+        static UMASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0o022);
+
+        #[expect(clippy::unnecessary_wraps)]
+        fn get_umask() -> Result<u32, brush_core::Error> {
+            Ok(UMASK.load(std::sync::atomic::Ordering::Relaxed))
+        }
     } else {
         #[expect(clippy::unnecessary_wraps)]
         fn get_umask() -> Result<u32, brush_core::Error> {
@@ -102,9 +117,17 @@ cfg_if! {
     }
 }
 
-fn set_umask(value: nix::sys::stat::mode_t) -> Result<(), brush_core::Error> {
+#[cfg(target_os = "silex")]
+#[expect(clippy::unnecessary_wraps)]
+fn set_umask(value: ModeT) -> Result<(), brush_core::Error> {
+    UMASK.store(value & 0o777, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_umask(value: ModeT) -> Result<(), brush_core::Error> {
     // value of mode_t can be platform dependent
-    let mode = nix::sys::stat::Mode::from_bits(value).ok_or_else(|| ErrorKind::InvalidUmask)?;
+    let mode = nix::sys::stat::Mode::from_bits(value).ok_or_else(|| brush_core::ErrorKind::InvalidUmask)?;
     nix::sys::stat::umask(mode);
     Ok(())
 }

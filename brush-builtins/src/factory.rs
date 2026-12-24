@@ -155,6 +155,11 @@ pub fn default_builtins<SE: brush_core::ShellExtensions>(
         "jobs".into(),
         builtins::Registration::of::<jobs::JobsCommand>(),
     );
+    #[cfg(all(feature = "builtin.kill", target_os = "silex"))]
+    m.insert(
+        "kill".into(),
+        builtins::Registration::of::<silex::AbsentCommand>(),
+    );
     #[cfg(all(feature = "builtin.kill", unix))]
     m.insert(
         "kill".into(),
@@ -185,12 +190,17 @@ pub fn default_builtins<SE: brush_core::ShellExtensions>(
         "type".into(),
         builtins::Registration::of::<type_::TypeCommand>(),
     );
+    #[cfg(all(feature = "builtin.ulimit", target_os = "silex"))]
+    m.insert(
+        "ulimit".into(),
+        builtins::Registration::of::<silex::AbsentCommand>(),
+    );
     #[cfg(all(feature = "builtin.ulimit", unix))]
     m.insert(
         "ulimit".into(),
         builtins::Registration::of::<ulimit::ULimitCommand>(),
     );
-    #[cfg(all(feature = "builtin.umask", unix))]
+    #[cfg(all(feature = "builtin.umask", any(unix, target_os = "silex")))]
     m.insert(
         "umask".into(),
         builtins::Registration::of::<umask::UmaskCommand>(),
@@ -245,7 +255,7 @@ pub fn default_builtins<SE: brush_core::ShellExtensions>(
             "readarray".into(),
             builtins::Registration::of::<mapfile::MapFileCommand>(),
         );
-        #[cfg(all(feature = "builtin.printf", any(unix, windows, target_os = "wasi")))]
+        #[cfg(all(feature = "builtin.printf", any(unix, windows, target_os = "wasi", target_os = "silex")))]
         m.insert(
             "printf".into(),
             builtins::Registration::of::<printf::PrintfCommand>(),
@@ -259,6 +269,11 @@ pub fn default_builtins<SE: brush_core::ShellExtensions>(
         m.insert(
             "source".into(),
             builtins::Registration::of::<dot::DotCommand>().special(),
+        );
+        #[cfg(all(feature = "builtin.suspend", target_os = "silex"))]
+        m.insert(
+            "suspend".into(),
+            builtins::Registration::of::<silex::AbsentCommand>(),
         );
         #[cfg(all(feature = "builtin.suspend", unix))]
         m.insert(

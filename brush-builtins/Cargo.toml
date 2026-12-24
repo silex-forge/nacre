@@ -158,6 +158,11 @@ uucore = { version = "0.12.0", default-features = false, features = [
     "signals",
 ] }
 
+# Silex : comme wasi pour uucore (printf) ; tokio sans mio.
+[target.'cfg(target_os = "silex")'.dependencies]
+tokio = { version = "1.52.3", features = ["io-util", "macros", "rt"] }
+uucore = { version = "0.12.0", default-features = false, features = ["format"] }
+
 [target.'cfg(target_os = "wasi")'.dependencies]
 uucore = { version = "0.12.0", default-features = false, features = ["format"] }
 
