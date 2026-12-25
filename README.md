@@ -11,12 +11,17 @@ binaire s'appelle `nacre`.
   (`brush-core/src/sys/silex/`), la crate `nacre` et `scripts/silex/` ; les
   autres plateformes de brush ne changent pas, et les versions de ses crates
   non plus.
+- **Licences** : le binaire `nacre` lie statiquement des crates tierces et la
+  bibliothèque standard de Rust ; leurs avis sont dans
+  [`LICENCES-TIERCES.txt`](LICENCES-TIERCES.txt), à joindre à toute
+  distribution du binaire avec [`LICENSE`](LICENSE). Le fichier est écrit par
+  `scripts/silex/avis-licences.sh`.
 - **Version du port** : celle de la crate `nacre` ; journal dans
   [`CHANGELOG-NACRE.md`](CHANGELOG-NACRE.md).
 - **Détail** : [`docs/silex/port.md`](docs/silex/port.md) (ce que brush demande
   au système, ce que Silex offre, construction, essais).
 
-## État sur Silex (0.2.0)
+## État sur Silex (0.2.1)
 
 Ce qui marche, essayé sous QEMU : `nacre -c`, scripts, variables, fonctions,
 `if`/`for`/`while`/`case`, arithmétique, redirections vers et depuis des
@@ -226,4 +231,4 @@ brush stands on the shoulders of excellent open source projects, including (but 
 
 ---
 
-Released as open source under the [MIT license](LICENSE). Built in the open by the [brush community](https://github.com/reubeno/brush/graphs/contributors).
+Released as open source under the [MIT license](LICENSE) (third-party notices for the `nacre` binary: [`LICENCES-TIERCES.txt`](LICENCES-TIERCES.txt)). Built in the open by the [brush community](https://github.com/reubeno/brush/graphs/contributors).

@@ -48,6 +48,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # Hors ligne : les sources sont celles que clippy vient de lire.
+      - name: Avis de licences à jour
+        run: |
+          scripts/silex/avis-licences.sh
+          git diff --exit-code -- LICENCES-TIERCES.txt
+
   essais:
     name: "Essais sur l'hôte"
     runs-on: ubuntu-26.04

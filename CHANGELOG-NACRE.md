@@ -3,6 +3,19 @@
 Versions du port de brush sur Silex (crate `nacre`). Le journal de brush
 lui-même est `CHANGELOG.md`, tenu par l'amont.
 
+## 0.2.1 — 2026-12-25 · « Les avis de licence accompagnent le binaire »
+
+- `LICENCES-TIERCES.txt` : nom, version, expression SPDX, dépôt et textes de
+  licence des crates liées dans `nacre` (arbre de cargo filtré pour
+  `x86_64-unknown-silex`) et de la bibliothèque standard de Rust avec ses
+  dépendances. Trois crates n'ont pas de fichier de licence dans leur archive
+  et sont listées à part.
+- `scripts/silex/avis-licences.sh` l'écrit, sans réseau, et refuse une licence
+  inconnue ou seulement GPL ; la part de la std
+  (`scripts/silex/licences-std.txt`) se récrit avec `avis-licences.sh std`
+  et un dépôt de Pyrite.
+- La CI vérifie que le fichier est à jour.
+
 ## 0.2.0 — 2026-12-25 · « Les tubes passent aux programmes »
 
 - **Tubes** (`sys/silex/pipes.rs`) : `a | b | c`, `x=$(a)`, `|&`, `pipefail`,

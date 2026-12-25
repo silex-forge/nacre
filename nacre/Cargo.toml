@@ -3,7 +3,7 @@ name = "nacre"
 description = "Nacre : le shell brush porté sur Silex"
 # La version du port, tenue à part de celles des crates de brush
 # (journal : CHANGELOG-NACRE.md à la racine).
-version = "0.2.0"
+version = "0.2.1"
 authors.workspace = true
 categories.workspace = true
 edition.workspace = true
