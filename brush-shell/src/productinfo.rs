@@ -34,8 +34,58 @@ pub const PRODUCT_GIT_VERSION: &str = git_version::git_version!(
     args = ["--always", "--dirty=-modified", "--match", ""]
 );
 
+/// A shell built on brush that goes by a name and a version of its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Product {
+    /// The name the shell shows (`--version`, `--help`, its default prompt).
+    pub name: &'static str,
+    /// Its version.
+    pub version: &'static str,
+    /// Where to find it.
+    pub uri: &'static str,
+}
+
+static DERIVED: std::sync::OnceLock<Product> = std::sync::OnceLock::new();
+
+/// Makes the shell go by `product`'s name rather than brush's. To be called
+/// before the shell runs; the first call wins.
+pub(crate) fn set_derived_product(product: Product) {
+    let _ = DERIVED.set(product);
+}
+
+/// The product built on brush that this shell runs as, if any.
+pub(crate) fn derived_product() -> Option<Product> {
+    DERIVED.get().copied()
+}
+
+/// The name this shell goes by.
+pub(crate) fn product_name() -> &'static str {
+    derived_product().map_or(PRODUCT_NAME, |product| product.name)
+}
+
+/// What `--version` prints: a product built on brush also says which brush.
+pub(crate) fn get_version_str() -> String {
+    match derived_product() {
+        // The revision is that of the sources of the product, not of brush.
+        Some(product) => std::format!(
+            "{} {} ({PRODUCT_GIT_VERSION}), built on {PRODUCT_NAME} {PRODUCT_VERSION}",
+            product.name,
+            product.version
+        ),
+        None => std::format!("{PRODUCT_NAME} {}", crate::args::VERSION),
+    }
+}
+
 pub(crate) fn get_product_display_str() -> String {
-    std::format!(
-        "{PRODUCT_NAME} version {PRODUCT_VERSION} ({PRODUCT_GIT_VERSION}) - {PRODUCT_DISPLAY_URI}"
-    )
+    match derived_product() {
+        Some(product) => std::format!(
+            "{} version {} ({PRODUCT_GIT_VERSION}), built on {PRODUCT_NAME} {PRODUCT_VERSION} - {}",
+            product.name,
+            product.version,
+            product.uri
+        ),
+        None => std::format!(
+            "{PRODUCT_NAME} version {PRODUCT_VERSION} ({PRODUCT_GIT_VERSION}) - {PRODUCT_DISPLAY_URI}"
+        ),
+    }
 }

@@ -14,7 +14,8 @@
 # clavier), un coprocessus et des substitutions de processus qui survivent
 # à leur commande (sans premier plan), une erreur de lastpipe (le shell
 # reprend le clavier tout de suite), `exec` d'une commande qui lit le
-# clavier (la session finit avec elle).
+# clavier (la session finit avec elle), un programme arrêté en mode brut (le
+# shell remet les réglages du terminal), l'invite sans PS1 (« nacre$ »).
 # Usage : PYRITE=<dépôt de Pyrite> scripts/silex/demo-tty.sh
 # Prérequis : ceux de lancer.sh, plus `scripts/std.sh exemples/terminal` et
 # `exemples/faux-terminal` dans Pyrite. PYRITE_SANS_KVM=1 pour l'émulation.
@@ -147,6 +148,31 @@ script=(
     'attendre=tty: FAILED read'
     'attendre=tard: in the foreground true'
     'attendre=silex$ '
+    # Un programme arrêté par `^C` pendant qu'il tient le terminal sans écho
+    # ni lignes (scripts/silex/brut) : le shell remet les réglages
+    # du terminal en le reprenant, la commande suivante a l'écho et lit sa
+    # ligne.
+    'tape=nacre-brut\r'
+    'attendre=brut: ready'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=echo brut $?\r'
+    'attendre=\nbrut 130'
+    'attendre=silex$ '
+    'tape=std-terminal lire\r'
+    'attendre=lire: ? '
+    "tape=apres le mode brut\\r"
+    'attendre=lire: got [apres le mode brut]'
+    'attendre=silex$ '
+    # Mort d'une faute dans le même état, sur la même ligne que la commande
+    # suivante : l'éditeur de ligne n'a pas repassé entre les deux, c'est
+    # bien le shell qui remet l'écho et les lignes. Code 139.
+    'tape=nacre-brut faute; echo "faute $?"; std-terminal lire\r'
+    'attendre=\nfaute 139'
+    'attendre=lire: ? '
+    "tape=apres la faute\\r"
+    'attendre=apres la faute\r\nlire: got [apres la faute]'
+    'attendre=silex$ '
     # La dernière étape (lastpipe) échoue : le shell reprend le clavier
     # tout de suite, la première étape continue sans premier plan.
     'tape=set +m; shopt -s lastpipe\r'
@@ -159,6 +185,11 @@ script=(
     'tape=std-terminal tard\r'
     'attendre=tard: in the foreground true'
     'attendre=silex$ '
+    # Sans PS1, l'invite porte le nom du shell.
+    'tape=unset PS1\r'
+    'attendre=nacre$ '
+    'tape=PS1="silex$ "\r'
+    'attendre=silex$ '
     # `exec` au shell meneur : la commande a le premier plan, lit le
     # clavier, et la session finit avec elle.
     'tape=exec std-terminal lire\r'
@@ -167,5 +198,6 @@ script=(
     "attendre=lire: got [depuis l'enfant]"
 )
 cd "$pyrite"
-PYRITE_GARDER=1 PYRITE_PROGRAMMES="nacre=$nacre std-terminal=$rel/std-terminal std-enfant=$rel/std-enfant" \
+scripts/std.sh "$root/scripts/silex/brut" >&2
+PYRITE_GARDER=1 PYRITE_PROGRAMMES="nacre-brut=$rel/nacre-brut nacre=$nacre std-terminal=$rel/std-terminal std-enfant=$rel/std-enfant" \
     exec scripts/silex-run.sh "$rel/std-tty" "${script[@]}" -- nacre --norc --noprofile

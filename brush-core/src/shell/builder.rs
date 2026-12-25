@@ -273,6 +273,8 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             last_pipeline_statuses: vec![0],
             depth: 0,
             command_number: 1,
+            #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+            signals: crate::sys::signal::Inbox::default(),
             name: None,
             args: vec![],
             version: None,

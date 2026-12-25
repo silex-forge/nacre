@@ -494,7 +494,9 @@ async fn read_line_with_reader(
 
             // Let whatever feeds the input (on wasm, another task writing to the
             // pipe) run, then try again.
-            InputEvent::WouldBlock => tokio::task::yield_now().await,
+            InputEvent::WouldBlock => {
+                brush_core::sys::poll::wait_for_input(reader.input.get_ref().deadline).await;
+            }
 
             InputEvent::CtrlD => {
                 // At line start = EOF, mid-input = flush current input.

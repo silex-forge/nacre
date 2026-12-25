@@ -17,8 +17,8 @@
 //! - une commande lancée hors de tout premier plan, ou dans un travail,
 //!   n'en reçoit pas (voir `process::placement_for`).
 //!
-//! Les appels qui changent le premier plan, liste exhaustive (la porte de
-//! brush-silex, `verifie-premier-plan.sh`, échoue si un autre apparaît) :
+//! Les appels qui changent le premier plan, liste exhaustive
+//! (`scripts/silex/verifie-premier-plan.sh` échoue si un autre apparaît) :
 //!
 //! - donner à une commande (`CommandExt::tty_foreground`) :
 //!   `process::place`, deux appels, sur la décision de `placement_for`

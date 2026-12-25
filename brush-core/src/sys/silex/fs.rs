@@ -92,7 +92,8 @@ pub(crate) fn exists(path: &Path) -> bool {
 }
 
 // Pas de bits de droits sous Silex : un chemin qui existe se lit, s'écrit et
-// s'exécute (le service de fichiers juge à l'usage).
+// s'exécute (le service de fichiers juge à l'usage). `test -r`, `-w` et `-x`
+// ne disent donc que l'existence : limite écrite dans docs/silex/port.md.
 impl crate::sys::fs::PathExt for Path {
     fn readable(&self) -> bool {
         exists(self)

@@ -34,12 +34,32 @@ toolchain="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$pyrite/rust-toolchain.toml"
 
 out="${CARGO_TARGET_DIR:-$root/target/silex-cible}"
 mkdir -p "$out"
+# Une construction à la fois par dossier de sortie : deux à la fois se
+# voleraient le Cargo.lock du dépôt.
+exec 9> "$out/.construire.verrou"
+flock 9
+# Une construction tuée net n'a pas remis Cargo.lock : sa marque le dit.
+if [[ -f "$out/Cargo.lock.en-cours" ]]; then
+    cp "$out/Cargo.lock.depot" "$root/Cargo.lock"
+    rm -f "$out/Cargo.lock.en-cours"
+fi
 cp "$root/Cargo.lock" "$out/Cargo.lock.depot"
+touch "$out/Cargo.lock.en-cours"
 restore() {
     cp "$root/Cargo.lock" "$out/Cargo.lock.cible"
     cp "$out/Cargo.lock.depot" "$root/Cargo.lock"
+    rm -f "$out/Cargo.lock.en-cours"
 }
 trap restore EXIT
+
+# NACRE_TAILLE=z ou s : le profil de publication (déjà LTO, une seule
+# unité, symboles retirés, `panic = "abort"`) au niveau d'optimisation pour
+# la taille, sans toucher au manifeste. À construire dans un autre dossier
+# (CARGO_TARGET_DIR).
+small=()
+if [[ -n "${NACRE_TAILLE:-}" ]]; then
+    small=(--config "profile.release.opt-level='$NACRE_TAILLE'")
+fi
 
 cd "$root"
 # Aucun chemin de la machine de construction dans le binaire.
@@ -53,4 +73,4 @@ CARGO_TARGET_DIR="$out" RUSTC_BOOTSTRAP=1 \
     --target "$pyrite/toolchain/x86_64-unknown-silex.json" \
     -Zbuild-std=std,panic_abort -Zbuild-std-features=compiler-builtins-mem \
     -Zjson-target-spec \
-    --config "patch.crates-io.getrandom.path='$getrandom'" "$@"
+    --config "patch.crates-io.getrandom.path='$getrandom'" "${small[@]}" "$@"

@@ -178,6 +178,12 @@ pub struct TrapHandler {
 pub struct TrapHandlerConfig {
     /// Registered handlers for traps; maps signal type to command.
     handlers: HashMap<TrapSignal, TrapHandler>,
+
+    /// The traps this shell set itself, as opposed to those a subshell starts
+    /// with: it shows its parent's, but doesn't run them.
+    #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+    #[cfg_attr(feature = "serde", serde(skip))]
+    own: std::collections::HashSet<TrapSignal>,
 }
 
 impl TrapHandlerConfig {
@@ -215,6 +221,9 @@ impl TrapHandlerConfig {
         command: String,
         source_info: crate::SourceInfo,
     ) {
+        #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+        self.own.insert(signal_type);
+
         let _ = self.handlers.insert(
             signal_type,
             TrapHandler {
@@ -231,5 +240,17 @@ impl TrapHandlerConfig {
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
         self.handlers.remove(&signal_type);
+    }
+
+    /// Makes every trap one inherited from a parent shell.
+    #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+    pub(crate) fn set_inherited(&mut self) {
+        self.own.clear();
+    }
+
+    /// Returns whether this shell set the trap for the given signal itself.
+    #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+    pub(crate) fn is_own(&self, signal_type: TrapSignal) -> bool {
+        self.own.contains(&signal_type)
     }
 }

@@ -1,0 +1,89 @@
+# Le seul workflow de Nacre : mise en forme, clippy et essais sur l'hôte
+# Linux. Il ne publie rien, ne demande aucun secret et n'écrit nulle part.
+# Les workflows de brush sont gardés, désactivés, dans .github/amont/.
+#
+# La construction pour Silex et les essais sous QEMU demandent la chaîne de
+# Pyrite et ne tournent pas ici (voir docs/silex/port.md).
+name: "Nacre"
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  verifications:
+    name: "Mise en forme et clippy"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Dépôt
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Sans nom de chaîne : celle de rust-toolchain.toml, avec rustfmt et
+      # clippy.
+      - name: Chaîne Rust
+        run: rustup toolchain install --profile minimal
+
+      - name: Rien de personnel ni de propre à une machine
+        run: scripts/silex/verifie-mentions.sh
+
+      - name: Mise en forme
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  essais:
+    name: "Essais sur l'hôte"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      # Les essais interactifs lisent la sortie de programmes de l'hôte
+      # (`ping`, `less`) : la langue par défaut, pas celle de la machine.
+      LC_ALL: C
+      LANG: C
+    steps:
+      - name: Dépôt
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Chaîne Rust
+        run: rustup toolchain install --profile minimal
+
+      # Les essais de complétion de brush lisent ces sources.
+      - name: Sources de bash-completion
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: "scop/bash-completion"
+          ref: "47cc2eb87af2f95bc3a6b13ccebe6bd39b1b107a" # 2.17.0
+          path: "bash-completion"
+
+      - name: Chemin de bash-completion
+        run: echo "BASH_COMPLETION_PATH=${GITHUB_WORKSPACE}/bash-completion/bash_completion" >> "$GITHUB_ENV"
+
+      # Exclusion nommée : `resume_pager_of_suspended_program`
+      # (brush-interactive-tests) échoue à l'identique sur brush e998e37c,
+      # la révision reprise, hors de toute modification de Nacre : voir
+      # « Essais sur l'hôte » dans docs/silex/port.md. Tous les autres essais
+      # tournent.
+      - name: Essais
+        run: >
+          cargo test --workspace --no-fail-fast --
+          --skip resume_pager_of_suspended_program

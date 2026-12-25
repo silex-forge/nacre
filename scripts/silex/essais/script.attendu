@@ -24,3 +24,16 @@ to stderr
 copie ligne1
 copie ligne2
 absent 127
+externe
+interne arg
+quick
+retour 4
+imbrique
+par SHELL
+nom nacre nacre silex
+version nacre, brush 0.5.0
+piege USR1
+fin du sous-shell
+piege du shell
+kill EXIT 0
+QUOTA: not a number of bytes: 16M

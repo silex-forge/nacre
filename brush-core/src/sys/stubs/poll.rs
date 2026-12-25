@@ -13,3 +13,15 @@ pub fn poll_for_input(_file: &OpenFile, _timeout: Duration) -> std::io::Result<b
         "poll-based timeout is not supported on this platform",
     ))
 }
+
+/// Waits until a read that just failed with [`std::io::ErrorKind::WouldBlock`]
+/// is worth trying again. Here, that lets the other tasks run (on platforms
+/// with in-memory pipes, the one writing to the pipe).
+///
+/// # Arguments
+///
+/// * `_deadline` - When the caller stops waiting; it checks that by itself
+///   each time around.
+pub async fn wait_for_input(_deadline: Option<std::time::Instant>) {
+    tokio::task::yield_now().await;
+}

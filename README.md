@@ -16,29 +16,46 @@ binaire s'appelle `nacre`.
 - **Détail** : [`docs/silex/port.md`](docs/silex/port.md) (ce que brush demande
   au système, ce que Silex offre, construction, essais).
 
-## État sur Silex (0.1.0)
+## État sur Silex (0.2.0)
 
 Ce qui marche, essayé sous QEMU : `nacre -c`, scripts, variables, fonctions,
 `if`/`for`/`while`/`case`, arithmétique, redirections vers et depuis des
-fichiers, tubes et substitutions de commande **entre commandes intégrées**,
-lancement d'un programme externe (arguments, environnement, dossier courant,
-code de retour), `exec` (simulé) ; en interactif sur un terminal : invite,
-édition de ligne, historique en mémoire, `^C`, `trap`, travaux (`&`, `jobs`,
-`fg`, `kill`, `wait`). 1628 des 1674 cas de compatibilité de brush que bash
-mène sans outil externe donnent le même résultat que bash.
+fichiers, **tubes avec des programmes** (`a | b | c`, `x=$(a)`, `|&`,
+`pipefail`, d'un programme vers une commande intégrée et retour), documents en
+ligne, lancement d'un programme externe (arguments, environnement, dossier
+courant, code de retour), scripts qui lancent des scripts, `exec` (simulé) ; en
+interactif sur un terminal : invite, édition de ligne, historique en mémoire,
+`^C` (qui abandonne le reste de la ligne tapée), `trap`, travaux (`&`, `jobs`,
+`fg`, `kill`, `wait`). Les sous-shells et les étages d'un tube s'arrêtent aussi
+par `^C`. 1636 des 1674 cas de compatibilité de brush que bash mène sans outil
+externe donnent le même résultat que bash (écarts : `docs/silex/port.md`).
+
+L'image de Silex n'a pas encore de commandes externes (`ls`, `cat`, `cp`…) :
+les tubes ont été essayés avec des programmes d'essai.
 
 Ce qui ne marche pas encore :
 
-- **un tube vers ou depuis un programme externe** (`ls | wc`, `x=$(ls)`) :
-  refusé (« tuyaux : attend le noyau ») tant que la bibliothèque standard de
-  Silex n'a pas de tubes anonymes ;
 - les descripteurs 3 et plus donnés à un programme ;
 - `^Z`, `bg`, `suspend` (pas d'arrêt d'un processus) ; `ulimit` ;
-- les signaux autres que `HUP`, `INT`, `QUIT`, `TERM`, `WINCH` ;
+- vers un programme, les signaux autres que `HUP`, `INT`, `QUIT`, `TERM`,
+  `WINCH` ;
+- un travail fait de seules commandes intégrées (`while :; do :; done &`)
+  n'avance pas pendant que l'invite attend une touche : le shell n'a qu'un fil ;
+- plus d'une trentaine de travaux à la fois : les suivants sont refusés (64
+  fils par processus) ;
+- un programme qui sort de lui-même avec 130 arrête un script, comme `^C` ;
+- `test -r`, `-w` et `-x` ne disent que l'existence ;
 - l'éditeur de ligne `reedline` (restent `vt`, `basic` et `minimal`).
 
+Le détail est au point 4 de [`docs/silex/port.md`](docs/silex/port.md).
+
 Sur l'hôte (Linux, macOS, Windows), le dépôt se construit et s'essaie comme
-brush, sans rien de Silex : `cargo build`, `cargo test`.
+brush, sans rien de Silex : `cargo build`, `cargo test`. Un essai échoue, comme
+sur brush à la révision reprise : `resume_pager_of_suspended_program` ; deux
+autres (`run_in_bg_then_fg`, `run_suspend_and_fg`) demandent `LC_ALL=C` ; et
+`brush-compat-tests` a échoué une fois, de façon intermittente (voir « Essais
+sur l'hôte » dans le même document). Les workflows de brush sont désactivés
+(`.github/amont/`) ; `.github/workflows/nacre.yml` est le seul actif.
 
 Ce qui suit est le README de brush, inchangé.
 

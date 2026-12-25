@@ -3,6 +3,58 @@
 Versions du port de brush sur Silex (crate `nacre`). Le journal de brush
 lui-même est `CHANGELOG.md`, tenu par l'amont.
 
+## 0.2.0 — 2026-12-25 · « Les tubes passent aux programmes »
+
+- **Tubes** (`sys/silex/pipes.rs`) : `a | b | c`, `x=$(a)`, `|&`, `pipefail`,
+  d'un programme vers une commande intégrée et retour, documents en ligne et
+  chaînes vers un programme. En mémoire entre commandes intégrées, tube du
+  noyau (std de Pyrite 0.23.0) dès qu'un programme en tient un bout. Le shell
+  n'écrit jamais en attendant le lecteur, qui peut être une de ses tâches ; un
+  étage fait de commandes intégrées laisse partir la suite du tube, et finit
+  avec 141 si son lecteur est parti ; `read -t` tient son délai sur un tube.
+- **Nom** : `SHELL`, `$0`, `--help` et l'invite par défaut disent `nacre` ;
+  `--version` dit la version de Nacre et celle de brush.
+- **`^C`** arrête un script qui enchaîne des programmes (130), ou lance son
+  piège `INT`, aussi dans `( … )`, `$( … )` et un étage de tube ; tapé pendant
+  une ligne interactive, il en abandonne le reste. Limite : un programme qui
+  sort de lui-même avec 130 a le même effet.
+- **Sous-shells** : `( … )` et `$( … )` laissent au shell les signaux qui lui
+  sont destinés, et n'exécutent que leurs propres pièges ; `kill -USR1 $$` et les autres signaux levés par le shell
+  chez lui-même lancent leur piège.
+- **Terminal** : le shell interactif remet les réglages trouvés à son
+  démarrage quand il reprend le premier plan (un programme interrompu en mode
+  brut ne laisse plus le terminal sans écho).
+- **`fg`** hors de Silex : retour au comportement de brush.
+- **Scripts imbriqués** : un shell lancé par le shell reçoit la moitié de la
+  mémoire restante, 13 Mio au moins ; `SILEX_CHILD_QUOTA` se lit aussi dans
+  l'environnement de la commande, et une valeur illisible est une erreur.
+- Fautes : 139 (137 pour un programme tué), aussi après `exec`. Une commande
+  sans fil pour l'attendre est refusée au lieu de faire tomber le shell (essayé
+  avec soixante-dix `cmd &`). `kill -s EXIT` vaut `kill -s 0`, comme bash.
+  Actions de signaux et reprises du premier plan manquées : tracées.
+- **GitHub** : workflows et Dependabot de brush désactivés
+  (`.github/amont/`) ; un seul workflow, `nacre.yml` (mise en forme, clippy,
+  essais de l'hôte), sans secret ni publication. Pas encore exécuté par GitHub.
+- **Documentation** : les essais de l'hôte en échec, déjà présents en 0.1.0,
+  y sont dits (`README.md`, `docs/silex/port.md`) :
+  `resume_pager_of_suspended_program`, comme sur brush `e998e37c` ;
+  `run_in_bg_then_fg` et `run_suspend_and_fg` sans `LC_ALL=C` ; un échec
+  intermittent de `brush-compat-tests`, non identifié.
+- **Scripts** : `essais.sh` joue aussi `tubes.sh`, `etages.sh`, `fils.sh`, nouveau `essais-tty.sh`,
+  `construire.sh` verrouillé et `NACRE_TAILLE`, cas de compatibilité refaits
+  quand ils changent, dossier de travail neutralisé dans leur comparaison.
+- **Taille** : 6 880 896 octets (8 268 984 en 0.1.0) ; 4 050 520 avec
+  `NACRE_TAILLE=z`, qui passe `essais.sh`, `essais-tty.sh` et `demo-tty.sh`
+  avec KVM.
+- Essayé sous QEMU 11.1.4, noyau Basalte 0.35.0, std de Pyrite 0.23.0, sur la
+  machine de développement : `essais.sh` et `essais-tty.sh` verts avec et sans
+  KVM, `demo-tty.sh` avec KVM ; compatibilité (avec KVM) : 1636 cas sur 1674 comme bash, les
+  mêmes 38 écarts, listés dans `docs/silex/port.md`. Une partie du gain sur la
+  0.1.0 (1628) vient de la suite elle-même : dossier de travail neutralisé et
+  chemins d'Unix créés vides sur le volume d'essai.
+- Sur l'hôte Linux : mise en forme et clippy (hôte et cible) sans
+  avertissement, essais verts avec l'exclusion ci-dessus.
+
 ## 0.1.0 — 2026-12-24 · « Le shell répond sous Silex »
 
 - Base : brush à la révision amont `e998e37c` (brush-shell 0.5.0), MIT.

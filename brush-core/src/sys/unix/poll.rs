@@ -109,6 +109,18 @@ fn is_regular_file(fd: BorrowedFd<'_>) -> bool {
     }
 }
 
+/// Waits until a read that just failed with [`std::io::ErrorKind::WouldBlock`]
+/// is worth trying again. Here, that lets the other tasks run (on platforms
+/// with in-memory pipes, the one writing to the pipe).
+///
+/// # Arguments
+///
+/// * `_deadline` - When the caller stops waiting; it checks that by itself
+///   each time around.
+pub async fn wait_for_input(_deadline: Option<std::time::Instant>) {
+    tokio::task::yield_now().await;
+}
+
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
 mod tests {

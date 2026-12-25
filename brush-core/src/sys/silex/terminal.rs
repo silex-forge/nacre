@@ -138,8 +138,14 @@ pub fn move_self_to_foreground() -> Result<(), std::io::Error> {
         return Ok(());
     }
     sys::process::no_job_wants_foreground();
-    if let Ok(group) = tty::group() {
-        let _ = tty::set_foreground(group);
+    // Seul le meneur de la session change le premier plan.
+    if tty::is_leader()
+        && let Ok(group) = tty::group()
+    {
+        match tty::set_foreground(group) {
+            Ok(()) => sys::process::restore_terminal(),
+            Err(err) => tracing::warn!("the shell could not take the terminal back: {err}"),
+        }
     }
     Ok(())
 }

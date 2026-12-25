@@ -1,7 +1,7 @@
 //! Processus sous Silex.
 //!
 //! Une commande externe est lancée par `std::process::Command` et attendue
-//! sur un fil à part (`spawn_blocking`), le moteur tokio n'ayant qu'un fil.
+//! sur un fil à part, le moteur tokio n'ayant qu'un fil.
 //! Silex n'a pas d'`exec` : il est simulé (le shell lance la commande,
 //! l'attend, puis sort avec son code).
 //!
@@ -57,6 +57,7 @@ use std::os::silex::process::{ChildExt as _, CommandExt as _, Signaller};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::Notify;
 
 use super::front::{Departure, Foreground, Launch};
 use super::signal::{INTERRUPT_GRACE, Signal};
@@ -69,8 +70,25 @@ use crate::{
 
 pub(crate) type ProcessId = i32;
 
-/// Ce que rend une commande externe à qui l'on donne un tuyau du shell.
-pub(crate) const PIPES_AWAIT_KERNEL: &str = "tuyaux : attend le noyau";
+/// Ce que rend une commande externe à qui l'on donne un flux que le shell
+/// ne tient qu'en mémoire.
+pub(crate) const MEMORY_STREAM: &str = "this stream of the shell cannot be given to a program";
+
+/// Vrai si `program` est ce shell (par son nom dans l'image de démarrage).
+fn is_shell(program: &std::path::Path) -> bool {
+    super::users::get_current_user_default_shell()
+        .is_some_and(|shell| program.file_name() == shell.file_name())
+}
+
+/// La pile du fil qui attend la fin d'un enfant.
+const WAIT_STACK: usize = 64 << 10;
+
+/// Ce qu'il faut au moins à un shell pour répondre (mesuré : 13 Mio, dont le
+/// fil de 2 Mio où il tourne).
+const SHELL_QUOTA: u64 = 13 << 20;
+
+/// La variable qui dit le quota de mémoire des enfants, en octets.
+const CHILD_QUOTA: &str = "SILEX_CHILD_QUOTA";
 
 /// Rend l'identifiant du processus courant.
 #[must_use]
@@ -137,20 +155,59 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         _ => None,
     };
 
+    let interrupts_shell =
+        matches!(&placement, Placement::Front(_, launch) if *launch != Launch::NewBehind);
+    // L'attente de l'enfant, sur un fil à elle : la std n'attend qu'un
+    // enfant à la fois, en retenant son fil. Une petite pile, que le quota
+    // du shell paie pour chaque commande en cours.
+    let (ended, status) = tokio::sync::oneshot::channel();
+    let child = Arc::new(Mutex::new(child));
+    let waited = Arc::clone(&child);
+    let waiter = std::thread::Builder::new()
+        .name("wait".into())
+        .stack_size(WAIT_STACK)
+        .spawn(move || {
+            let mut child = waited.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = ended.send(child.wait());
+        });
+    if let Err(err) = waiter {
+        // Plus de fil (64 par processus) : la commande ne peut pas être
+        // suivie, donc elle ne part pas.
+        if let Some(pid) = pid {
+            signal_child(pid, None);
+            forget(pid);
+        }
+        // Tué, il finit aussitôt ; récolté, il rend sa part du quota.
+        let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(child);
+        return Err(std::io::Error::new(
+            err.kind(),
+            format!("no thread left to wait for the command: {err}"),
+        ));
+    }
+
     let exited = async move {
-        let status = tokio::task::spawn_blocking(move || child.wait())
-            .await
-            .map_err(std::io::Error::other);
+        release_stages();
+        let status = status.await.map_err(std::io::Error::other);
         if let Some(pid) = pid {
             forget(pid);
         }
         drop(departure);
         let status = status??;
-        // Tué (`kill`, repli après `^C`) : pas de code sous Silex ; le
-        // shell rend 137, comme un `SIGKILL` ailleurs.
-        if status.code().is_none() {
-            return Ok(ExecutionResult::new(128 + 9));
+        // `^C` n'atteint que le groupe de premier plan, celui de la commande
+        // (le terminal met tout enfant du meneur dans un groupe à lui). Le
+        // shell doit pourtant s'arrêter avec elle (interactif : laisser la
+        // ligne en cours), ou lancer son piège : comme bash, qui se tient
+        // pour interrompu quand la commande qu'il attend meurt de `SIGINT`. Sous Silex cette mort est
+        // une sortie avec 130, que rien ne distingue encore d'un `exit 130`.
+        if interrupts_shell && status.code() == Some(128 + Signal::SIGINT as i32) {
+            super::signal::raise_in_group(Signal::SIGINT);
         }
+        let Some(_) = status.code() else {
+            return Ok(ExecutionResult::new(code_without_exit(status)));
+        };
         Ok(ExecutionResult::from(std::process::Output {
             status,
             stdout: vec![],
@@ -443,7 +500,10 @@ fn take_foreground_back() {
     if tty::is_leader()
         && let Ok(group) = tty::group()
     {
-        let _ = tty::set_foreground(group);
+        match tty::set_foreground(group) {
+            Ok(()) => restore_terminal(),
+            Err(err) => tracing::warn!("the shell could not take the terminal back: {err}"),
+        }
     }
 }
 
@@ -509,6 +569,38 @@ pub(crate) fn shell_may_take_foreground() -> bool {
 pub(crate) struct Context {
     job: Option<ProcessId>,
     front: Inherited,
+    stages: Vec<Arc<Notify>>,
+}
+
+tokio::task_local! {
+    /// Les étages (voir [`stage`]) dont la tâche en cours fait partie, du
+    /// plus large au plus étroit.
+    static STAGES: Vec<Arc<Notify>>;
+}
+
+/// `future` comme étage : une tâche que celui qui la lance attend jusqu'à sa
+/// fin, sauf si elle se met à attendre (un programme, une lecture, un
+/// lecteur) ou si elle dure, ce que `released` dit.
+///
+/// Les étages d'un pipeline tournent ainsi l'un après l'autre tant qu'ils ne
+/// font que du travail du shell, dont les lectures comptent sur la fin de
+/// l'écrivain. Mais un programme lancé par un étage peut attendre que
+/// l'étage suivant lise son tuyau (`f | wc`, où `f` lance un programme) :
+/// attendre sa fin avant de lancer la suite ne finirait pas.
+pub(crate) async fn stage<F: Future>(released: Arc<Notify>, future: F) -> F::Output {
+    let mut stages = STAGES.try_with(Clone::clone).unwrap_or_default();
+    stages.push(released);
+    STAGES.scope(stages, future).await
+}
+
+/// La tâche en cours va attendre, ou dure : ceux qui attendent la fin
+/// des étages dont elle fait partie passent à la suite.
+pub(super) fn release_stages() {
+    let _ = STAGES.try_with(|stages| {
+        for stage in stages {
+            stage.notify_one();
+        }
+    });
 }
 
 /// Le premier plan qu'une tâche hérite.
@@ -524,6 +616,7 @@ enum Inherited {
 /// Le contexte de la tâche en cours.
 pub(crate) fn context() -> Context {
     Context {
+        stages: STAGES.try_with(Clone::clone).unwrap_or_default(),
         job: JOB_GROUP.try_with(|g| *g).ok(),
         front: match FOREGROUND.try_with(Clone::clone) {
             Err(_) => Inherited::Unset,
@@ -542,9 +635,16 @@ pub(crate) async fn within<F: Future>(context: Context, future: F) -> F::Output 
             Inherited::Shared(front) => FOREGROUND.scope(Some(front), future).await,
         }
     };
-    match context.job {
-        Some(job) => JOB_GROUP.scope(job, future).await,
-        None => future.await,
+    let future = async move {
+        match context.job {
+            Some(job) => JOB_GROUP.scope(job, future).await,
+            None => future.await,
+        }
+    };
+    if context.stages.is_empty() {
+        future.await
+    } else {
+        STAGES.scope(context.stages, future).await
     }
 }
 
@@ -675,20 +775,97 @@ pub(crate) fn exec(command: LaunchRequest) -> std::io::Error {
             // doit sortir.
             let _ = std::io::stdout().flush();
             let _ = std::io::stderr().flush();
-            std::process::exit(status.code().unwrap_or(1))
+            std::process::exit(
+                status
+                    .code()
+                    .unwrap_or_else(|| i32::from(code_without_exit(status))),
+            )
         }
         Err(err) => err,
     }
 }
 
+/// Les réglages du terminal du shell interactif : ceux qu'il a trouvés en
+/// démarrant, avant sa première invite.
+fn terminal_kept() -> std::sync::MutexGuard<'static, Option<std::os::silex::tty::Termios>> {
+    static KEPT: Mutex<Option<std::os::silex::tty::Termios>> = Mutex::new(None);
+    KEPT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Retient les réglages du terminal, la première fois : au démarrage du
+/// shell interactif. Plus tard ils seraient ceux de l'éditeur de ligne (sans
+/// écho ni lignes pendant la saisie) ou d'une commande en cours.
+pub(crate) fn remember_terminal() {
+    use std::os::silex::tty;
+    if !tty::is_leader() {
+        return;
+    }
+    let mut kept = terminal_kept();
+    if kept.is_none() {
+        *kept = tty::attr().ok();
+    }
+}
+
+/// Le shell interactif vient de reprendre le premier plan : il remet au
+/// terminal les réglages qu'il a trouvés en démarrant. Une commande arrêtée par
+/// `^C`, tuée ou morte d'une faute pendant qu'elle tenait le terminal sans
+/// écho ni lignes le laisserait ainsi, et rien sous Silex ne distingue encore
+/// sa fin d'une sortie voulue (`128 + n` dans les deux cas) : les réglages
+/// reviennent donc à chaque retour, pas seulement après une mort par signal
+/// comme chez bash.
+pub(crate) fn restore_terminal() {
+    use std::os::silex::tty;
+    if !super::signal::is_interactive() || !tty::is_leader() {
+        return;
+    }
+    if let Some(attr) = terminal_kept().as_ref()
+        && let Err(err) = tty::set_attr(tty::When::Now, attr)
+    {
+        tracing::warn!("terminal settings not restored: {err}");
+    }
+}
+
+/// Le code que le shell rend pour un programme mort sans sortir : 139 pour
+/// une faute (comme `SIGSEGV` ailleurs), 137 pour un programme tué (`kill`,
+/// repli après `^C`), comme `SIGKILL`.
+fn code_without_exit(status: std::process::ExitStatus) -> u8 {
+    use std::os::silex::process::ExitStatusExt as _;
+    if status.fault().is_some() {
+        128 + 11
+    } else {
+        128 + 9
+    }
+}
+
 /// Compose la commande de `std::process` qui lance le processus.
 fn compose_std_command(command: LaunchRequest) -> std::io::Result<Command> {
+    let shell = is_shell(&command.program);
     let mut cmd = Command::new(command.program);
     // Le premier argument (`exec -a`) : Pyrite 0027.
     std::os::silex::process::CommandExt::arg0(&mut cmd, command.argv0);
     cmd.args(command.args);
     cmd.current_dir(command.working_dir);
     cmd.env_clear();
+    // Le quota de mémoire de l'enfant, pris sur celui du shell : celui que
+    // dit `SILEX_CHILD_QUOTA` dans l'environnement de la commande (exportée,
+    // ou devant la commande), en octets ; sinon, pour un programme, la règle
+    // de la std (16 Mio, ou la moitié de ce qui reste au shell). La std ne
+    // lit que l'environnement du processus, que le shell ne change pas.
+    if let Some((_, bytes)) = command.env.iter().find(|(name, _)| name == CHILD_QUOTA) {
+        let quota = bytes.trim().parse().map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{CHILD_QUOTA}: not a number of bytes: {bytes}"),
+            )
+        })?;
+        cmd.quota(quota);
+    } else if shell && let Some(left) = std::os::silex::process::quota_left() {
+        // Un shell lancé par le shell (un script) : la moitié de ce qui
+        // reste, sans le plafond de 16 Mio, dont le shell prend déjà 12 pour
+        // lui sans rien laisser à ses propres commandes ; jamais moins que ce
+        // qu'il lui faut pour répondre, s'il en reste assez.
+        cmd.quota((left / 2).max(SHELL_QUOTA.min(left)));
+    }
     cmd.envs(command.env);
 
     let mut open_files = command.open_files;
@@ -727,10 +904,18 @@ fn stdio_for(file: OpenFile) -> std::io::Result<Stdio> {
         OpenFile::File(f) => Ok(f.try_clone()?.into()),
         // `/dev/null`, émulé par le shell : le flux nul de Silex.
         OpenFile::Stream(s) if s.is_null() => Ok(Stdio::null()),
-        // Les tuyaux et flux du shell sont en mémoire : rien à donner au
-        // processus avant les tuyaux du noyau.
-        OpenFile::PipeReader(_) | OpenFile::PipeWriter(_) | OpenFile::Stream(_) => Err(
-            std::io::Error::new(std::io::ErrorKind::Unsupported, PIPES_AWAIT_KERNEL),
-        ),
+        // Un tuyau du shell passe par un tuyau du noyau (voir
+        // `super::pipes`) ; les autres flux du shell n'existent qu'en mémoire.
+        OpenFile::Stream(s) => s.try_to_stdio().unwrap_or_else(|| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                MEMORY_STREAM,
+            ))
+        }),
+        // Jamais créés sous Silex, dont les tuyaux sont des flux.
+        OpenFile::PipeReader(_) | OpenFile::PipeWriter(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            MEMORY_STREAM,
+        )),
     }
 }

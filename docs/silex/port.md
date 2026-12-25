@@ -7,8 +7,8 @@ Pyrite. Ce document dit ce que brush demande au système, crate par crate, ce
 que la `std` de Silex offre en face, et ce que le port en fait.
 
 - Amont : `e998e37c` (brush-shell 0.5.0).
-- `std` lue : Pyrite 0.21.0 (`a0002f4`), correctifs `0001` à `0028`, Rust
-  1.96.0. Lue dans le code (`library/std/src/sys/**/silex.rs`,
+- `std` lue : Pyrite 0.21.0 (`a0002f4`), Rust 1.96.0, puis 0.23.0 (`6b1bb61`)
+  pour les tubes et le quota. Lue dans le code (`library/std/src/sys/**/silex.rs`,
   `std/src/os/silex.rs`), pas seulement dans sa documentation.
 - Cible : `x86_64-unknown-silex` — `target_os = "silex"`, sans
   `target_family` : ni `unix`, ni `windows`, ni `wasm`.
@@ -18,8 +18,11 @@ que la `std` de Silex offre en face, et ce que le port en fait.
 La couche Silex de ce dépôt vient d'une série de quinze correctifs écrite
 pour Pyrite sur l'amont `542727c` (un commit avant `e998e37c`), appliquée
 ici sans conflit. Elle ajoute `brush-core/src/sys/silex/` et touche le
-reste de brush le moins possible (une trentaine de lignes de `cfg` hors de
-`sys`). Rien de brush n'est copié dans un autre dépôt.
+reste de brush là où un `cfg` ne pouvait vivre dans `sys` : `interp.rs`,
+`commands.rs`, `jobs.rs`, `shell.rs`, `shell/builder.rs`, `shell/execution.rs`,
+`traps.rs`, `openfiles.rs`, `extendedtests.rs` (brush-core), `fg.rs`, `umask.rs`, `read.rs`, `mapfile.rs` (brush-builtins), `entry.rs` et
+`productinfo.rs` (brush-shell). Hors de Silex, le comportement de brush ne
+change pas. Rien de brush n'est copié dans un autre dépôt.
 
 ## 2. Ce que brush demande, crate par crate
 
@@ -35,8 +38,8 @@ Rien du système : `peg`, `winnow` (option), `cached`, `bon`, `thiserror`,
 | Moteur asynchrone | `tokio` : `rt-multi-thread`, `net`, `process`, `signal`, `io-util`, `macros`, `sync` (donc `mio`, `signal-hook-registry`, `socket2`, `libc`) | fils (`std::thread`, 64 au plus, pile de 256 Kio par défaut), `Mutex`, `Condvar` par futex ; pas d'attente d'événements sur des descripteurs | `tokio` avec `rt`, `sync`, `io-util`, `macros` seulement, moteur `current_thread` : **ni `mio`, ni `socket2`, ni `signal-hook-registry` dans l'arbre de la cible** (vérifié par `cargo tree`) |
 | Lancer un programme | `tokio::process::Command`, `fork`/`exec` par la `std`, `pre_exec` | `std::process::Command` : `spawn`, `args`, `env`, `env_clear`, `current_dir`, `CommandExt::arg0` ; programme = nom de l'image de démarrage ou chemin lu par le service de fichiers ; ni `fork`, ni `exec`, ni `pre_exec` ; un seul lancement à la fois | `sys/silex/process.rs` : `std::process::Command`, attente sur un fil (`spawn_blocking`) |
 | `exec` | `CommandExt::exec` | absent | simulé : lancer, attendre, sortir avec le code |
-| Attendre un enfant | `tokio::process::Child::wait`, `waitid`/`waitpid` (`nix`), `SIGCHLD` | `Child::wait`, `try_wait`, `kill` ; pas d'attente de « n'importe quel enfant » ; code de sortie, ou faute, ou mise à mort (`ExitStatusExt::{fault, killed}`) | `Child::wait` sur un fil ; tué = 137 |
-| Tubes | `std::io::pipe()` (tube du noyau), donné aux enfants par descripteur ; lecture asynchrone par `tokio::net::unix::pipe` | `Stdio::piped()` parent ↔ enfant seulement ; **`std::io::pipe()` : `Unsupported`** ; **`Stdio::from(ChildStdout)` : `Unsupported`** ; `try_clone` d'un bout : `Unsupported` | tubes en mémoire de la variante wasm, entre commandes intégrées ; **un tube donné à une commande externe est refusé** (« tuyaux : attend le noyau ») : voir 4 |
+| Attendre un enfant | `tokio::process::Child::wait`, `waitid`/`waitpid` (`nix`), `SIGCHLD` | `Child::wait`, `try_wait`, `kill` ; pas d'attente de « n'importe quel enfant » ; code de sortie, ou faute, ou mise à mort (`ExitStatusExt::{fault, killed}`) | `Child::wait` sur un fil par commande (pile de 64 Kio) ; tué = 137, faute = 139 |
+| Tubes | `std::io::pipe()` (tube du noyau), donné aux enfants par descripteur ; lecture asynchrone par `tokio::net::unix::pipe` | `std::io::pipe()`, `try_clone`, `Stdio::from(bout)` ; `PipeReaderExt::{try_read, wait_readable}` ; 128 tubes ouverts par processus | `sys/silex/pipes.rs` : en mémoire entre commandes intégrées, tube du noyau dès qu'un programme en tient un bout (voir 4) |
 | Descripteurs, `dup2`, descripteurs 3 et plus | `OwnedFd`/`BorrowedFd`, `command-fds`, `fcntl` (`nix`) | aucun descripteur : un processus a trois flux nommés (`stdin`, `stdout`, `stderr`) | table de fichiers du shell en mémoire (elle existe déjà dans brush) ; une commande externe avec un descripteur 3+ ouvert est refusée |
 | Fichier comme flux d'un enfant (`> f`, `< f`) | `dup2` | `Stdio::from(File)`, relayé par un fil du parent ; `File::try_clone` (position commune) | employé tel quel |
 | Flux du shell donnés à un enfant (`>&2`) | héritage | `Stdio::inherit()`, `Stdio::from(io::Stdout)`, `from(io::Stderr)` ; au terminal, l'enfant y lit et écrit lui-même | employé tel quel |
@@ -91,27 +94,59 @@ un fil de 2 Mio de pile : le fil principal d'un processus Silex n'a que
 
 Évaluée et retenue : `current_thread`, avec `rt`, `sync`, `io-util`,
 `macros`. Ce que cela coûte : une étape de pipeline qui tourne dans le shell
-ne peut pas bloquer son fil en attendant une autre tâche ; les tubes en
-mémoire de la variante wasm rendent donc `WouldBlock` sur un tube vide et
-leurs lecteurs cèdent la main. `spawn_blocking` de brush y devient « lancer et
-attendre la fin ».
+ne peut pas bloquer son fil en attendant une autre tâche ; un tube vide rend
+donc `WouldBlock` et son lecteur cède la main. `spawn_blocking` de brush y
+devient « lancer et attendre la fin, ou le premier programme attendu ».
+Une suite de commandes intégrées laisse leur tour aux autres tâches toutes les
+256 commandes : une boucle sans fin dans un tube ou en `&` ne retient ni les
+autres étages, ni la commande suivante. Pendant que l'invite attend une touche,
+en revanche, le fil est pris, et un travail de commandes intégrées n'avance pas.
 
-## 4. Ce qui manque aujourd'hui
+## 4. Les tubes, et ce qui manque aujourd'hui
 
-1. **Tube vers ou depuis un programme externe** : `ls | wc`, `x=$(ls)`,
-   `echo a | cat`, `cmd <<< texte`, substitution de processus avec un
-   programme externe. Refusés tant que la `std` ne sait ni créer un tube
-   (`std::io::pipe()`), ni donner à un enfant le tube d'un autre. Les tubes
-   entre commandes intégrées (`echo a | read x`, `x=$(echo a)`) marchent.
-2. **Descripteurs 3 et plus** chez un enfant (`3< f cmd`, coprocessus avec
+Un tube entre deux commandes intégrées reste en mémoire. Dès qu'un bout va à un
+programme, tout passe par un tube du noyau : `a | b` ne traverse pas le shell ;
+une lecture du shell n'y prend pas un octet de plus que demandé ; un fil de
+veille (pile de 64 Kio) réveille le shell quand il y a à lire. Le shell n'écrit
+jamais en attendant : ce qu'il écrit part par un fil d'écriture, et la commande
+suivante de la même tâche attend que ce soit parti, sans retenir les autres. Un
+étage intégré dont le lecteur est parti lance son piège `PIPE` s'il en a posé
+un, et sinon finit avec 141, comme par `SIGPIPE`.
+
+Chaque sous-shell a son compte des signaux reçus : `^C` arrête `( … )`, `$( … )`
+et les étages d'un tube, un sous-shell n'exécute que les pièges qu'il a posés,
+et ce qu'il reçoit n'est pas pris au shell, qui lance le sien ensuite.
+
+Ce qui manque ou diffère :
+
+1. **Descripteurs 3 et plus** chez un enfant (`3< f cmd`, coprocessus avec
    un programme externe) : un processus Silex n'a que trois flux.
-3. **Arrêt et reprise** : `^Z`, `bg`, `fg` d'un travail arrêté, `suspend`.
-4. **Signaux hors du terminal** : `SIGPIPE`, `SIGCHLD`, `SIGUSR1`… ne se
-   déclenchent jamais ; `trap '' INT` n'est pas hérité par les enfants.
-5. **Des commandes** : ni `ls`, ni `cat`, ni `cp` dans l'image ; seules les
+2. **Arrêt et reprise** : `^Z`, `bg`, `fg` d'un travail arrêté, `suspend`.
+3. **Signaux hors du terminal** : `SIGPIPE`, `SIGCHLD`… n'arrivent jamais
+   d'eux-mêmes (un écrivain sans lecteur reçoit une erreur, pas `SIGPIPE`) ;
+   le shell peut se signaler lui-même (`kill -USR1 $$`) ; `trap '' INT` n'est
+   pas hérité par les enfants.
+4. **`^C` et le code 130** : `^C` n'atteint que la commande de premier plan.
+   Un shell non interactif s'arrête donc (ou lance son piège `INT`) quand la
+   commande qu'il attend finit avec 130, et ne distingue pas un `exit 130`
+   voulu : un script qui lance un tel programme s'arrête là, bash continuerait.
+5. **Réglages du terminal** : au retour de chaque commande de premier plan,
+   le shell interactif remet ceux trouvés à son démarrage. Un programme qui
+   voudrait les changer pour la suite (`stty`) n'aurait pas d'effet durable.
+6. **`test -r`, `-w`, `-x`** ne disent que l'existence : Silex n'a pas de bits
+   de droits.
+7. **Nombre de travaux** : 64 fils par processus, dont un ou deux par
+   programme lancé. Soixante-dix `cmd &` : une trentaine partent, les autres
+   sont refusés avec un message, et le shell continue.
+8. **Quota de mémoire** : un programme reçoit 16 Mio, ou la moitié du reste ;
+   un shell lancé par le shell, la moitié du reste, et 13 Mio au moins (ce
+   qu'il lui faut pour répondre). `SILEX_CHILD_QUOTA` (en octets), exportée
+   ou devant la commande, l'emporte ; une valeur illisible (`16M`) est une
+   erreur.
+9. **Des commandes** : ni `ls`, ni `cat`, ni `cp` dans l'image ; seules les
    commandes intégrées existent.
-6. `ulimit`, `times`, utilisateurs, nom de machine, fuseaux horaires :
-   simulés ou absents, voir les tableaux.
+10. `ulimit`, `times`, utilisateurs, nom de machine, fuseaux horaires :
+    simulés ou absents, voir les tableaux.
 
 ## 5. Ce que la configuration perd par rapport à brush complet
 
@@ -119,15 +154,27 @@ attendre la fin ».
   coloration à la frappe) : restent `vt` (édition de ligne en mode brut),
   `basic` et `minimal` ;
 - le contrôle des tâches par signaux d'arrêt (`^Z`, `bg`) ;
-- les tubes du noyau (point 1 ci-dessus) et les descripteurs hérités ;
+- les descripteurs hérités au-delà de trois ;
 - le parallélisme : un seul fil pour l'interprète.
 
 ## 6. Construire et essayer
 
-Sur l'hôte, rien de Silex n'est demandé : `cargo build`, `cargo test`,
-comme brush.
+### Essais sur l'hôte
 
-Pour Silex, avec un dépôt de Pyrite (0.21.0 au moins) qui a posé sa `std`
+Rien de Silex n'est demandé : `cargo build`, `cargo test`, comme brush. Deux
+choses à savoir :
+
+- `resume_pager_of_suspended_program` (`brush-interactive-tests`) échoue, à
+  l'identique sur brush `e998e37c` : `.github/workflows/nacre.yml` l'exclut
+  par son nom. `run_in_bg_then_fg` et `run_suspend_and_fg` lisent la sortie de
+  programmes de l'hôte et échouent aussi si la langue n'est pas l'anglais :
+  lancer avec `LC_ALL=C`.
+- `brush-compat-tests` a échoué une fois sur un cas parmi 3627, non
+  identifié, dans une passe sur plusieurs : échec intermittent, cause inconnue.
+
+### Pour Silex
+
+Avec un dépôt de Pyrite (0.23.0 au moins) qui a posé sa `std`
 corrigée (`scripts/std.sh`), sa `getrandom` corrigée (`scripts/crates.sh`)
 et les prérequis de `scripts/silex-run.sh` :
 
@@ -135,15 +182,33 @@ et les prérequis de `scripts/silex-run.sh` :
 |---|---|
 | `scripts/silex/construire.sh [check\|build\|clippy]` | `nacre` pour `x86_64-unknown-silex`, chaîne épinglée par Pyrite, `-Zbuild-std` ; la `getrandom` corrigée est donnée par `--config`, et `Cargo.lock` est remis tel qu'il était |
 | `scripts/silex/lancer.sh <arguments>` ou `--script <fichier>` | `nacre` sous QEMU, avec `std-enfant` de Pyrite comme programme externe |
-| `scripts/silex/essais.sh` | `-c 'echo bonjour'`, puis `essais/script.sh` : variables, `cd`, redirections, boucles, fonctions, `&&`/`||`, substitution de commande et tube entre commandes intégrées, `export`, programme externe (arguments, environnement, dossier, entrée et sorties vers des fichiers, code de retour), commande absente (127), code de sortie du script |
+| `scripts/silex/essais.sh` | `-c 'echo bonjour'`, puis `essais/script.sh` : variables, `cd`, redirections, boucles, fonctions, `&&`/`||`, `export`, programme externe (arguments, environnement, dossier, entrée et sorties vers des fichiers, code de retour), commande absente (127), scripts imbriqués, noms du shell, signaux du shell à lui-même ; puis `essais/tubes.sh` : tubes avec des programmes, substitutions, `pipefail`, gros volumes ; `essais/etages.sh` : étages faits de commandes intégrées, sans fin ou sans lecteur, `read -t` ; `essais/fils.sh` : plus de travaux que de fils |
+| `scripts/silex/essais-tty.sh` | `^C` pendant un script non interactif (boucle, sous-shell, substitution, étage d'un tube) : arrêt avec 130, ou piège `INT` ; en interactif, abandon du reste de la ligne |
 | `scripts/silex/compat.sh` | les cas de compatibilité de brush que bash mène sans outil externe, comparés à bash |
-| `scripts/silex/demo-tty.sh` | `nacre` interactif devant le faux terminal de Pyrite : invite, historique, `^C`, `^\`, `trap`, `kill`, `fg`, coprocessus, substitutions, `exec` |
+| `scripts/silex/demo-tty.sh` | `nacre` interactif devant le faux terminal de Pyrite : invite, historique, `^C`, `^\`, `trap`, `kill`, `fg`, coprocessus, substitutions, réglages du terminal après un programme interrompu, `exec` |
 | `scripts/silex/verifie-premier-plan.sh`, `verifie-mentions.sh` | contrôles de sources (sans Pyrite) |
 
-Résultats de la version 0.1.0 : voir `CHANGELOG-NACRE.md`.
+`NACRE_TAILLE=z` (ou `s`) devant `construire.sh` optimise pour la taille.
+
+Résultats de chaque version : voir `CHANGELOG-NACRE.md`.
+
+### Compatibilité (0.2.0) : 1636 cas sur 1674 comme bash
+
+La suite prend les 1674 cas de brush que bash mène sans outil externe, sur les
+3097 vus. Le dossier de travail est neutralisé dans les deux sorties, et les
+chemins `/usr`, `/bin/sh`, `/etc/os-release`, que des cas supposent, sont
+créés vides sur le volume d'essai. Les 38 écarts :
+
+| Nombre | Cas | Cause |
+|---|---|---|
+| 23 | `ulimit` | Silex n'a pas de limites de ressources par processus |
+| 8 | `kill` du shell par lui-même | bash meurt du signal ; ici le shell sort avec 128 + n, Silex n'ayant pas de mort par signal |
+| 2 | `type -a` d'une commande mise en mémoire par `hash -p` | écart de brush, le même sous Linux avec ce `PATH` sans outil |
+| 2 | `$(exec echo hi)`, `$(exec true)` | écart de brush : `exec` y prend la commande intégrée faute de programme ; le même sous Linux |
+| 1 | `printf` vers un tube sans lecteur | 141 attendu : Silex n'a pas `SIGPIPE` |
+| 2 | `OSTYPE`, `SHELL` | voulus : `silex`, `nacre` |
 
 ## 7. Suites
-
 
 Contrôle des tâches (`fg`/`bg` d'un travail arrêté), complétion, édition de
 ligne riche : pas traités ici.

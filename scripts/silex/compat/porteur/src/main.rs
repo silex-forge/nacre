@@ -46,6 +46,8 @@ fn cases() -> Vec<Case<'static>> {
 
 enum Outcome {
     Pass,
+    /// Comme bash, à ceci près : mort par signal chez lui, code 128 + n ici.
+    Signalled,
     Output,
     Code(i32),
     Timeout,
@@ -60,14 +62,31 @@ fn same(expected: &str, got: &str, whitespace: bool) -> bool {
     }
 }
 
+/// Le PATH de nacre, celui de l'oracle dans gen.py : un dossier absent.
+const NO_PATH: &str = "/nacre-compat-sans-outil";
+/// Ce qui remplace le dossier de travail dans les sorties comparées.
+const CWD_MARK: &str = "@CWD@";
+
+/// Les chemins d'Unix que des cas emploient sans rien en attendre d'autre
+/// que d'exister (`cd /usr`, `[ /bin/sh -ef /bin/sh ]`) : créés vides s'ils
+/// manquent, là où le volume le permet.
+fn unix_landmarks() {
+    for dir in ["/usr", "/bin", "/etc"] {
+        let _ = fs::create_dir_all(dir);
+    }
+    for file in ["/bin/sh", "/etc/os-release"] {
+        if !Path::new(file).exists() {
+            let _ = fs::write(file, b"");
+        }
+    }
+}
+
 fn run(brush: &str, work: &Path, case: &Case<'_>) -> std::io::Result<Outcome> {
     let cwd = work.join("c");
     if cwd.exists() {
         fs::remove_dir_all(&cwd)?;
     }
     fs::create_dir_all(&cwd)?;
-    let empty = work.join("vide");
-    fs::create_dir_all(&empty)?;
     let script = work.join("script.sh");
     fs::write(&script, case.script)?;
     let out = work.join("sortie.txt");
@@ -79,7 +98,7 @@ fn run(brush: &str, work: &Path, case: &Case<'_>) -> std::io::Result<Outcome> {
         .env_clear()
         .env("LC_ALL", "C")
         .env("PS1", "test$ ")
-        .env("PATH", &empty)
+        .env("PATH", NO_PATH)
         .env("HOME", &cwd)
         .stdin(File::open(&script)?)
         .stdout(File::create(&out)?)
@@ -105,10 +124,17 @@ fn run(brush: &str, work: &Path, case: &Case<'_>) -> std::io::Result<Outcome> {
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    let got = String::from_utf8_lossy(&fs::read(&out)?).into_owned();
+    // Comme gen.py pour la sortie attendue : le dossier de travail, qui n'a
+    // pas le même chemin sur l'hôte, est remplacé par une marque.
+    let got = String::from_utf8_lossy(&fs::read(&out)?).replace(&*cwd.to_string_lossy(), CWD_MARK);
     let code = status.code().unwrap_or(-1);
     Ok(if !same(case.stdout, &got, case.whitespace) {
         Outcome::Output
+    } else if case.code < 0 && code == 128 - case.code {
+        // bash est mort du signal n (code -n chez l'oracle) : un processus de
+        // Silex n'a pas de mort par signal, l'action par défaut y sort avec
+        // 128 + n. Compté à part.
+        Outcome::Signalled
     } else if code != case.code {
         Outcome::Code(code)
     } else {
@@ -128,10 +154,13 @@ fn main() -> ExitCode {
     };
     let work = Path::new(work).join("compat");
     let all = cases();
+    unix_landmarks();
     let first: usize = args.get(3).map_or(0, |a| a.parse().expect("premier"));
-    let count: usize = args.get(4).map_or(all.len(), |a| a.parse().expect("nombre"));
+    let count: usize = args
+        .get(4)
+        .map_or(all.len(), |a| a.parse().expect("nombre"));
     let started = Instant::now();
-    let (mut pass, mut seen) = (0usize, 0usize);
+    let (mut pass, mut seen, mut signalled) = (0usize, 0usize, 0usize);
     let mut per_file: Vec<(&str, usize, usize)> = Vec::new();
     let mut stdout = std::io::stdout().lock();
     for case in all.iter().skip(first).take(count) {
@@ -152,6 +181,10 @@ fn main() -> ExitCode {
                 entry.1 += 1;
                 continue;
             }
+            Outcome::Signalled => {
+                signalled += 1;
+                format!("mort par signal vue comme code {}", 128 - case.code)
+            }
             Outcome::Output => "sortie".to_owned(),
             Outcome::Code(code) => format!("code {code} au lieu de {}", case.code),
             Outcome::Timeout => "échéance".to_owned(),
@@ -160,11 +193,16 @@ fn main() -> ExitCode {
         let _ = writeln!(stdout, "{}", short(&format!("KO {} [{why}]", case.name)));
     }
     for (file, ok, total) in &per_file {
-        let _ = writeln!(stdout, "{}", short(&format!("fichier {file} : {ok}/{total}")));
+        let _ = writeln!(
+            stdout,
+            "{}",
+            short(&format!("fichier {file} : {ok}/{total}"))
+        );
     }
     let _ = writeln!(
         stdout,
-        "compat : {pass}/{seen} cas comme bash, {} ms",
+        "compat : {pass}/{seen} cas comme bash ; écarts : {}, dont {signalled} morts par signal vues comme 128 + n ; {} ms",
+        seen - pass,
         started.elapsed().as_millis()
     );
     ExitCode::SUCCESS

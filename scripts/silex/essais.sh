@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Essais de nacre sous Silex (QEMU) : `-c 'echo bonjour'`, puis le script
-# scripts/silex/essais/script.sh, sortie et code de retour comparés.
+# Essais de nacre sous Silex (QEMU) : `-c 'echo bonjour'`, puis les scripts de
+# scripts/silex/essais/ : script.sh, tubes.sh (tubes avec des programmes),
+# etages.sh (étages faits de commandes intégrées), fils.sh (plus de travaux que
+# de fils). Sortie et code de retour comparés. Un script passe par les
+# arguments du banc : 4092 octets au plus.
 # Usage : PYRITE=<dépôt de Pyrite> scripts/silex/essais.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +15,20 @@ code=0; out="$(run --norc --noprofile -c 'echo bonjour')" || code=$?
 if [[ "$out" == bonjour && $code == 0 ]]; then echo "ok   echo bonjour"; else
     echo "ÉCHEC echo bonjour (code $code) : $out"; fail=1; fi
 
-code=0; out="$(run --script "$here/essais/script.sh")" || code=$?
-if [[ "$out" == "$(cat "$here/essais/script.attendu")" && $code == 5 ]]; then echo "ok   script"; else
-    echo "ÉCHEC script (code $code, 5 attendu)"; diff <(echo "$out") "$here/essais/script.attendu" || true; fail=1; fi
+# essai <nom> <code attendu> : essais/<nom>.sh, comparé à essais/<nom>.attendu.
+essai() {
+    local out code=0
+    out="$(run --script "$here/essais/$1.sh")" || code=$?
+    if [[ "$out" == "$(cat "$here/essais/$1.attendu")" && $code == "$2" ]]; then echo "ok   $1"; else
+        echo "ÉCHEC $1 (code $code, $2 attendu)"
+        diff <(echo "$out") "$here/essais/$1.attendu" || true
+        fail=1
+    fi
+}
+essai script 143
+essai tubes 0
+essai etages 0
+# De la place pour une trentaine de programmes à la fois.
+export PYRITE_MEMOIRE=1024 PYRITE_RESERVE=450M PYRITE_QUOTA=400M PYRITE_QUOTA_ENFANT=$((350 << 20))
+essai fils 0
 exit "$fail"

@@ -33,6 +33,18 @@ pub trait Stream: std::io::Read + std::io::Write + Send + Sync {
     fn is_null(&self) -> bool {
         false
     }
+
+    /// Returns whether a read of the stream would return without waiting, be it
+    /// with data, an error or the end of the stream.
+    fn is_ready_to_read(&self) -> bool {
+        true
+    }
+
+    /// Returns the stream as a standard stream for a process to be launched,
+    /// on platforms whose streams can back one; `None` when it cannot.
+    fn try_to_stdio(&self) -> Option<std::io::Result<std::process::Stdio>> {
+        None
+    }
 }
 
 /// Represents a file open in a shell context.

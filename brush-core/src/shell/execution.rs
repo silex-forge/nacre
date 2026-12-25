@@ -133,6 +133,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .into());
         }
 
+        // Silex : le tuyau d'une substitution de processus (`source <(…)`)
+        // n'a son contenu qu'une fois que la tâche qui l'écrit a tourné.
+        #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+        let opened_file = crate::sys::pipes::settled(opened_file)
+            .await
+            .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
+
         let source_info = crate::SourceInfo::from(path.to_owned());
         let parse_result = self.parse(opened_file);
 

@@ -86,11 +86,17 @@ fn render_parse_error(err: &winnow_args::Error) -> ParseError {
     use winnow_args::{color::Theme, help::Style};
     const THEME: Theme = Theme::uniform(brush_winnow_args_adapter::HELP_PALETTE);
     match err.render_help_styled(
-        "brush",
+        productinfo::product_name(),
         Style::themed(&THEME, std::io::stdout().is_terminal()),
     ) {
         Some(message) => ParseError {
-            message,
+            // The usage lines name brush; a product built on it goes by its own name.
+            message: match productinfo::derived_product() {
+                Some(product) => {
+                    message.replace("brush [OPTIONS]", &format!("{} [OPTIONS]", product.name))
+                }
+                None => message,
+            },
             exit_code: 0,
         },
         None => ParseError {
@@ -109,7 +115,7 @@ impl CommandLineArgs {
 
         if this.version {
             return Err(ParseError {
-                message: format!("{} {}", productinfo::PRODUCT_NAME, crate::args::VERSION),
+                message: productinfo::get_version_str(),
                 exit_code: 0,
             });
         }
@@ -181,6 +187,13 @@ pub fn run_on_shell_thread() {
     }
     #[cfg(not(target_os = "silex"))]
     run();
+}
+
+/// Runs the shell as `product`, a shell built on brush that goes by a name
+/// and a version of its own (see [`run_on_shell_thread`]).
+pub fn run_on_shell_thread_as(product: crate::Product) {
+    productinfo::set_derived_product(product);
+    run_on_shell_thread();
 }
 
 /// Main entry point for the `brush` shell.
@@ -270,11 +283,14 @@ fn install_panic_handlers() {
     // Set up panic handler. On release builds, it will capture panic details to a
     // temporary .toml file and report a human-readable message to the screen.
     //
-    human_panic::setup_panic!(
-        human_panic::Metadata::new(productinfo::PRODUCT_NAME, productinfo::PRODUCT_VERSION)
+    human_panic::setup_panic!(match productinfo::derived_product() {
+        Some(product) => human_panic::Metadata::new(product.name, product.version)
+            .homepage(product.uri)
+            .support(format!("please report it at {}", product.uri)),
+        None => human_panic::Metadata::new(productinfo::PRODUCT_NAME, productinfo::PRODUCT_VERSION)
             .homepage(env!("CARGO_PKG_HOMEPAGE"))
-            .support("please post a GitHub issue at https://github.com/reubeno/brush/issues/new")
-    );
+            .support("please post a GitHub issue at https://github.com/reubeno/brush/issues/new"),
+    });
 
     //
     // If stdout is connected to a terminal, then register a new panic handler that

@@ -172,7 +172,7 @@ impl MapFileCommand {
                     // Nothing to read yet, but more may come (e.g., an empty in-memory pipe
                     // on wasm whose writer, another task, hasn't finished): let it run.
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        tokio::task::yield_now().await;
+                        brush_core::sys::poll::wait_for_input(None).await;
                     }
                     Err(e) => return Err(e.into()),
                 }

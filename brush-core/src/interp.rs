@@ -2147,6 +2147,10 @@ fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Erro
     }
 
     writer.write_all(bytes)?;
+    // Silex : le lecteur est la commande que cette tâche va lancer ; l'attendre
+    // avant ne finirait pas.
+    #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+    writer.forget_written();
     drop(writer);
 
     Ok(reader.into())

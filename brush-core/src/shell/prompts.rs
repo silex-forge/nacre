@@ -5,10 +5,15 @@ use std::borrow::Cow;
 use crate::{Shell, error, extensions, prompt};
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
-    /// Returns the default prompt string for the shell.
+    /// Returns the default prompt string for the shell. On Silex, where the
+    /// shell goes by another name than brush, it is the name it was started
+    /// under.
     const fn default_prompt(&self) -> &'static str {
         if self.options.sh_mode {
             "$ "
+        // ast-grep-ignore: platform-cfg-outside-sys
+        } else if cfg!(target_os = "silex") {
+            r"\s$ "
         } else {
             "brush$ "
         }

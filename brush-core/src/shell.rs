@@ -161,6 +161,11 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
 
     /// History of commands executed in the shell.
     history: Option<crate::history::History>,
+
+    /// The signals this shell has dealt with (see `sys::silex::signal`).
+    #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) signals: crate::sys::signal::Inbox,
 }
 
 impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
@@ -170,7 +175,14 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             process_launcher: self.process_launcher.clone(),
             task_spawner: self.task_spawner.clone(),
             builtin_states: self.builtin_states.clone(),
+            #[cfg(not(target_os = "silex"))] // ast-grep-ignore: platform-cfg-outside-sys
             traps: self.traps.clone(),
+            #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+            traps: {
+                let mut traps = self.traps.clone();
+                traps.set_inherited();
+                traps
+            },
             open_files: self.open_files.clone(),
             working_dir: self.working_dir.clone(),
             env: self.env.clone(),
@@ -207,6 +219,8 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             depth: self.depth + 1,
             command_number: self.command_number,
+            #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+            signals: crate::sys::signal::Inbox::for_subshell(),
         }
     }
 }
@@ -305,6 +319,8 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     pub fn set_current_cmd(&mut self, cmd: &impl brush_parser::ast::Node) {
         self.call_stack
             .set_current_pos(cmd.location().map(|span| span.start));
+        #[cfg(target_os = "silex")] // ast-grep-ignore: platform-cfg-outside-sys
+        self.signals.start_line(self.command_number);
     }
 
     /// Updates the `$_` shell variable (last-argument of the previous simple
