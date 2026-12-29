@@ -78,13 +78,160 @@ interactif=(
     'attendre=\ninterne 130'
     'attendre=\nsuite'
     'attendre=silex$ '
+    # Commandes de fichiers : `ls` en colonnes, `cat` qui prend le clavier
+    # (correction, `^D`), `^C` pendant sa lecture et pendant une copie sans
+    # fin entre commandes intégrées.
+    'tape=mkdir /Documents/t; cd /Documents/t; touch un deux trois; ls\r'
+    'attendre=\ndeux   trois  un'
+    'attendre=silex$ '
+    'tape=cat > note\r'
+    'bloque'
+    'tape=premierx\x7f\rfin\r'
+    'attendre=premier'
+    'attendre=\nfin\r\n'
+    'bloque'
+    'tape=\x04'
+    'attendre=silex$ '
+    'tape=wc note; cat note\r'
+    'attendre=\n 2  2 12 note'
+    'attendre=\npremier\r\nfin'
+    'attendre=silex$ '
+    'tape=cat\r'
+    'bloque'
+    'tape=perdu\x03'
+    'attendre=silex$ '
+    'tape=echo lecture $?\r'
+    'attendre=\nlecture 130'
+    'attendre=silex$ '
+    # `t` dit `tic` de temps en temps : le travail tourne encore.
+    'tape=t() { i=0; while :; do echo y; i=$((i + 1)); [ $((i % 200)) != 0 ] || echo tic >&2; done; }\r'
+    'attendre=silex$ '
+    'tape=t | cat | wc; echo jamais\r'
+    'attendre=\ntic'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=echo tube $?\r'
+    'attendre=\ntube 130'
+    'attendre=silex$ '
+    # Un travail d'arrière-plan n'entend pas `^C` : `cat`, qui a déjà écrit
+    # `debut`, attend la suite pendant le `^C`, puis la reçoit ; `feu` ne
+    # vient qu'après.
+    'tape=g() { echo debut; until [ -e $1 ]; do :; done; echo fin; }\r'
+    'attendre=silex$ '
+    'tape={ g feu | cat > fond; echo ${PIPESTATUS[*]} > code; } &\r'
+    'attendre=silex$ '
+    'tape=until [ -s fond ]; do :; done; echo actif\r'
+    'attendre=\nactif'
+    'attendre=silex$ '
+    'tape=std-terminal boucle\r'
+    'attendre=boucle: ready'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=[ -e code ] || echo vivant $(cat fond); touch feu; wait; echo $(cat fond code)\r'
+    'attendre=\nvivant debut'
+    'attendre=\ndebut fin 0 0'
+    'attendre=silex$ '
+    # Remis au premier plan par `fg`, il finit bien si rien ne l'interrompt :
+    # le `^C` d'avant n'était pas pour lui.
+    'tape=g feu2 > fond2 &\r'
+    'attendre=silex$ '
+    'tape=std-terminal boucle\r'
+    'attendre=boucle: ready'
+    'tape=\x03'
+    'attendre=silex$ '
+    # `fg` dit la ligne du travail une fois qu'il l'a mis au premier plan :
+    # `marque` la reçoit, et `feu2` ne vient qu'après.
+    'tape={ until [ -s marque ]; do :; done; touch feu2; } & fg %1 > marque; echo fini $? $(cat fond2)\r'
+    'attendre=\nfini 0 debut fin'
+    'attendre=silex$ '
+    # Et `^C`, tapé après cette ligne et un signe du travail, l'arrête : une
+    # copie sans fin d'abord.
+    'tape=wait; t | cat > /dev/null &\r'
+    'attendre=silex$ '
+    'tape=fg; echo non\r'
+    'attendre=\nt |cat > /dev/null'
+    'attendre=\ntic'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=echo copie $?\r'
+    'attendre=\ncopie 130'
+    'attendre=silex$ '
+    # Une boucle de programmes, le premier déjà parti (`pret` a sa ligne).
+    'tape=for i in 1 2 3; do std-terminal boucle < /dev/null > pret; done &\r'
+    'attendre=silex$ '
+    'tape=until [ -s pret ]; do :; done; fg; echo non\r'
+    'attendre=\nfor i in'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=echo programmes $?\r'
+    'attendre=\nprogrammes 130'
+    'attendre=silex$ '
+    # Le travail a lancé un programme, qui a fini avant `fg` ; ce qui reste
+    # est à lui.
+    'tape={ std-terminal sortie < /dev/null > /dev/null; echo parti > parti; t > /dev/null; } &\r'
+    'attendre=silex$ '
+    'tape=until [ -s parti ]; do :; done; fg; echo non\r'
+    'attendre=\n{ '
+    'attendre=\ntic'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=echo reste $?\r'
+    'attendre=\nreste 130'
+    'attendre=silex$ '
+    # Un programme lancé et fini après `fg` : le terminal revient au shell.
+    'tape={ until [ -s marque2 ]; do :; done; std-terminal sortie < /dev/null > /dev/null; t > /dev/null; } & fg > marque2; echo non\r'
+    'attendre=\ntic'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=echo ensuite $?\r'
+    'attendre=\nensuite 130'
+    'attendre=silex$ '
+    'tape=rm *; cd /; rmdir /Documents/t; ls /Documents/t\r'
+    'attendre=ls: cannot access'
+    'attendre=silex$ '
     'tape=exit 5\r'
 )
 code=0
 out="$(cd "$pyrite" && PYRITE_PROGRAMMES="nacre=$nacre std-terminal=$rel/std-terminal" \
     scripts/silex-run.sh "$rel/std-tty" "${interactif[@]}" -- nacre --norc --noprofile 2>&1)" || code=$?
-if [[ $code == 5 ]]; then echo "ok   interactif : ^C abandonne la ligne"; else
+if [[ $code == 5 ]]; then echo "ok   interactif : ^C abandonne la ligne, commandes de fichiers au clavier"; else
     echo "ÉCHEC interactif (code $code, 5 attendu)"
+    grep -E '^ecran: |^faux terminal' <<< "$out" | tail -15 || true
+    fail=1
+fi
+# 5. Le terminal refuse désormais tout changement de premier plan : `fg` le dit
+#    et rend la main au lieu d'attendre un travail qui n'entendrait pas `^C`.
+refus=(
+    'env=PS1=silex$ '
+    'delai=90'
+    'attendre=silex$ '
+    'tape=cd /Documents; std-terminal boucle < /dev/null > pret &\r'
+    'attendre=silex$ '
+    'tape=until [ -s pret ]; do :; done; echo actif\r'
+    'attendre=\nactif'
+    'attendre=silex$ '
+    'refuser'
+    'tape=fg; echo retour $?\r'
+    'attendre=\nretour 1'
+    'attendre=silex$ '
+    # Un programme que le travail ne peut lancer pour la même raison : le
+    # reste du travail entend encore `^C`.
+    'tape=t() { i=0; while :; do i=$((i + 1)); [ $((i % 200)) != 0 ] || echo tic >&2; done; }\r'
+    'attendre=silex$ '
+    'tape={ until [ -s marque ]; do :; done; std-terminal sortie < /dev/null; t; } & fg > marque; echo non\r'
+    'attendre=\ntic'
+    'tape=\x03'
+    'attendre=silex$ '
+    'tape=echo ensuite $?\r'
+    'attendre=\nensuite 130'
+    'attendre=silex$ '
+    'tape=kill %1; exit 5\r'
+)
+code=0
+out="$(cd "$pyrite" && PYRITE_PROGRAMMES="nacre=$nacre std-terminal=$rel/std-terminal" \
+    scripts/silex-run.sh "$rel/std-tty" "${refus[@]}" -- nacre --norc --noprofile 2>&1)" || code=$?
+if [[ $code == 5 ]]; then echo "ok   premier plan refusé : fg le dit, ^C reste entendu"; else
+    echo "ÉCHEC premier plan refusé (code $code, 5 attendu)"
     grep -E '^ecran: |^faux terminal' <<< "$out" | tail -15 || true
     fail=1
 fi

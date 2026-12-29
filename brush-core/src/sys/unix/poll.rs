@@ -121,6 +121,12 @@ pub async fn wait_for_input(_deadline: Option<std::time::Instant>) {
     tokio::task::yield_now().await;
 }
 
+/// Lets what a builtin has just written reach its reader before it writes
+/// more. Here, writes wait for the reader by themselves.
+pub async fn wait_for_output() {
+    std::future::ready(()).await;
+}
+
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
 mod tests {

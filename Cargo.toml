@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "brush",
     "nacre",
+    "nacre-fichiers",
     "brush-shell",
     "brush-parser",
     "brush-core",

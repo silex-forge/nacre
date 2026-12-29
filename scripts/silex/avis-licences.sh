@@ -135,7 +135,7 @@ def nacre_packages():
             linked.add((words[0], words[1].lstrip("v")))
     for package in json.loads(Path(metadata_path).read_text())["packages"]:
         if (package["name"], package["version"]) in linked \
-                and package["name"] != "nacre":
+                and package["name"] not in ("nacre", "nacre-fichiers"):
             yield (package, Path(package["manifest_path"]).parent,
                    package["source"] is None)
 

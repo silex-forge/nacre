@@ -37,3 +37,11 @@ pub fn poll_for_input(file: &OpenFile, timeout: Duration) -> std::io::Result<boo
 pub async fn wait_for_input(deadline: Option<Instant>) {
     super::pipes::wait_for_read(deadline).await;
 }
+
+/// Attend que ce que la commande intégrée en cours vient d'écrire dans un
+/// tuyau soit parti, ou `^C` : une commande qui écrit beaucoup l'appelle entre
+/// deux écritures, sinon tout s'accumule dans la mémoire du shell. Une
+/// écriture refusée (plus de lecteur) a déjà rendu `BrokenPipe`.
+pub async fn wait_for_output() {
+    super::pipes::pace().await;
+}

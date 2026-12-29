@@ -27,7 +27,9 @@
 //! - le reprendre pour le shell (`tty::set_foreground` de son groupe) :
 //!   `process::take_foreground_back`, sur l'état d'ici — départ de la
 //!   dernière commande comptée d'un premier plan ouvert (`Departure`,
-//!   appliqué par `Leaving`) et fermeture par la garde — et
+//!   appliqué par `Leaving`), fermeture par la garde, et départ du dernier
+//!   processus d'un travail que `fg` y a mis, ou échec de son lancement
+//!   (`Leaving::Job`) — et
 //!   `terminal::move_self_to_foreground` (fin d'un pipeline interactif,
 //!   lancement refusé, prise du terminal au démarrage), sur
 //!   `process::shell_may_take_foreground` ;

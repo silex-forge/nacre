@@ -189,11 +189,35 @@ pub fn run_on_shell_thread() {
     run();
 }
 
+/// Builtins that a shell built on brush adds to brush's own.
+pub trait ExtraBuiltins {
+    /// Returns the builtins to add, by name. One that brush already has under
+    /// that name is left out.
+    fn builtins<SE: brush_core::ShellExtensions>()
+    -> Vec<(&'static str, brush_core::builtins::Registration<SE>)>;
+}
+
+/// Adds the builtins given to [`run_on_shell_thread_with`] to a shell.
+static REGISTER_EXTRA_BUILTINS: std::sync::OnceLock<fn(&mut BrushShell)> =
+    std::sync::OnceLock::new();
+
 /// Runs the shell as `product`, a shell built on brush that goes by a name
 /// and a version of its own (see [`run_on_shell_thread`]).
 pub fn run_on_shell_thread_as(product: crate::Product) {
     productinfo::set_derived_product(product);
     run_on_shell_thread();
+}
+
+/// Like [`run_on_shell_thread_as`], with the builtins of `Extra` too.
+pub fn run_on_shell_thread_with<Extra: ExtraBuiltins>(product: crate::Product) {
+    let _ = REGISTER_EXTRA_BUILTINS.set(|shell| {
+        for (name, registration) in Extra::builtins() {
+            shell
+                .builtins_mut()
+                .register_if_absent(name.to_owned(), registration);
+        }
+    });
+    run_on_shell_thread_as(product);
 }
 
 /// Main entry point for the `brush` shell.
@@ -531,6 +555,10 @@ async fn instantiate_shell(
     // Done here (not inside the inner instantiators) so both paths are
     // covered from a single site.
     bundled::register_shims(&mut shell);
+
+    if let Some(register) = REGISTER_EXTRA_BUILTINS.get() {
+        register(&mut shell);
+    }
 
     Ok(shell)
 }

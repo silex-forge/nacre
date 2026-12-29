@@ -1,0 +1,119 @@
+rm: -r is not supported yet
+rm: -r is not supported yet
+rm: cannot remove 'd': Is a directory
+rm: cannot remove 'd': Is a directory
+rm: refusing '': empty name
+rm: refusing '': empty name
+rm: refusing 'b/': the name ends with '/'
+rm: refusing 'b/': the name ends with '/'
+rm: refusing 'd/': the name ends with '/'
+rm: refusing 'd/': the name ends with '/'
+rm: refusing '.': not a file name
+rm: refusing '.': not a file name
+rm: refusing '..': the name contains '..'
+rm: refusing '..': the name contains '..'
+rm: refusing 'd/..': the name contains '..'
+rm: refusing 'd/..': the name contains '..'
+rm: refusing 'absent/../b': the name contains '..'
+rm: refusing 'absent/../b': the name contains '..'
+rm: refusing 'a/../b': the name contains '..'
+rm: refusing 'a/../b': the name contains '..'
+rm: refusing '/': the name ends with '/'
+rm: refusing '/': the name ends with '/'
+rmdir: refusing 'absent/../e': the name contains '..'
+touch: refusing 'absent/../n': the name contains '..'
+rm: cannot remove 'absent': No such file or directory
+cp: -r is not supported yet
+cp: missing destination after 'a'
+cp: one file at a time: extra operand 'e'
+cp: refusing '': empty name
+cp: refusing '': empty name
+cp: refusing 'a/': the name ends with '/'
+cp: 'd' is a directory: not supported yet
+cp: refusing 'd/': the name ends with '/'
+cp: refusing 'd/..': the name contains '..'
+cp: refusing 'absent/../a': the name contains '..'
+cp: refusing 'absent/../n': the name contains '..'
+cp: refusing 'neuf/.': not an existing directory
+cp: refusing 'b/.': not an existing directory
+cp: refusing 'e/..': the name contains '..'
+cp: refusing '..': the name contains '..'
+cp: refusing 'b/': not an existing directory
+cp: refusing 'neuf/': not an existing directory
+cp: cannot access 'absent': No such file or directory
+cp: cannot create 'b': File exists
+cp: cannot create 'a': File exists
+cp: refusing 'd/../a': the name contains '..'
+cp: cannot create 'd/a': File exists
+cp: cannot create './a': File exists
+cp: cannot create 'absent/n': No such file or directory
+mv: refusing '': empty name
+mv: refusing '': empty name
+mv: refusing 'a/': the name ends with '/'
+mv: 'd' is a directory: not supported yet
+mv: refusing 'd/': the name ends with '/'
+mv: refusing 'd/..': the name contains '..'
+mv: refusing 'absent/../a': the name contains '..'
+mv: refusing 'absent/../n': the name contains '..'
+mv: refusing 'neuf/.': not an existing directory
+mv: refusing 'b/.': not an existing directory
+mv: refusing 'e/..': the name contains '..'
+mv: refusing '..': the name contains '..'
+mv: refusing 'b/': not an existing directory
+mv: refusing 'neuf/': not an existing directory
+mv: cannot access 'absent': No such file or directory
+mv: cannot create 'b': File exists
+mv: cannot create 'a': File exists
+mv: refusing 'd/../a': the name contains '..'
+mv: cannot create 'd/a': File exists
+mv: cannot create './a': File exists
+mv: cannot move 'a' to 'absent/n': No such file or directory
+.:
+.
+..
+a
+b
+d
+e
+
+d:
+.
+..
+a
+s
+
+d/s:
+.
+..
+
+e:
+.
+..
+un
+deux
+d/a
+.:
+a
+b
+d
+e
+
+d/s:
+m
+
+e:
+a
+un
+un
+un
+12 f
+12 f
+12 f
+2
+3
+1
+3
+1
+2
+3
+ls: cannot access 'nacre-c': No such file or directory

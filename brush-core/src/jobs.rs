@@ -413,6 +413,10 @@ impl Job {
             && let Err(err) = sys::terminal::move_to_foreground(pgid)
         {
             tracing::debug!(target: trace_categories::JOBS, "not giving job {} the terminal: {err}", self.id);
+            // The shell runs part of the job itself there: waited for without the terminal, it
+            // could never be interrupted.
+            #[cfg(target_os = "silex")]
+            return Err(err);
         }
 
         self.continue_job()

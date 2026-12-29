@@ -5,7 +5,7 @@
 # machine, ou un chemin sous target/ donné comme dépendance.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-mapfile -t publie < <(git ls-files README.md CHANGELOG-NACRE.md Cargo.toml nacre docs/silex scripts/silex \
+mapfile -t publie < <(git ls-files README.md CHANGELOG-NACRE.md Cargo.toml nacre nacre-fichiers docs/silex scripts/silex \
     brush-core/src/sys/silex brush-core/src/sys/silex.rs brush-builtins/src/silex.rs)
 motifs='/home/|/Users/|/tmp/|/root/|\.superpowers|scratch/|192\.168\.|10\.0\.|target/silex/|\b'"$(id -un)"'\b'
 if grep -nIE "$motifs" "${publie[@]}" | grep -v '^scripts/silex/verifie-mentions\.sh:'; then

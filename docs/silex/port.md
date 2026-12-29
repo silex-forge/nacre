@@ -130,6 +130,12 @@ Ce qui manque ou diffère :
    Un shell non interactif s'arrête donc (ou lance son piège `INT`) quand la
    commande qu'il attend finit avec 130, et ne distingue pas un `exit 130`
    voulu : un script qui lance un tel programme s'arrête là, bash continuerait.
+   De même pour un travail remis au premier plan par `fg` : un de ses
+   programmes qui sort avec 130 interrompt la suite du travail. Et un `^C` tapé
+   après `fg`, mais avant que la commande intégrée en cours commence à
+   l'attendre, peut ne pas l'arrêter : un second `^C` peut être nécessaire. Un
+   programme dont le shell a abandonné l'attente (tube arrêté par une erreur)
+   n'est plus joignable par `kill` depuis ce shell.
 5. **Réglages du terminal** : au retour de chaque commande de premier plan,
    le shell interactif remet ceux trouvés à son démarrage. Un programme qui
    voudrait les changer pour la suite (`stty`) n'aurait pas d'effet durable.
@@ -143,10 +149,93 @@ Ce qui manque ou diffère :
    qu'il lui faut pour répondre). `SILEX_CHILD_QUOTA` (en octets), exportée
    ou devant la commande, l'emporte ; une valeur illisible (`16M`) est une
    erreur.
-9. **Des commandes** : ni `ls`, ni `cat`, ni `cp` dans l'image ; seules les
-   commandes intégrées existent.
+9. **Des commandes externes** : l'image n'en a pas, et le shell d'une fenêtre
+   de Terminal n'aurait pas le droit d'en lancer. Les commandes de fichiers
+   sont intégrées (voir 4 bis).
 10. `ulimit`, `times`, utilisateurs, nom de machine, fuseaux horaires :
     simulés ou absents, voir les tableaux.
+
+## 4 bis. Les commandes de fichiers
+
+Le shell d'une fenêtre de Terminal ne reçoit que son terminal et les fichiers
+partagés : il ne peut lancer aucun programme, pas même lui-même. Les commandes
+de fichiers (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `touch`, `head`,
+`tail`, `wc`, `stat`, `clear`) sont donc intégrées, dans la crate
+`nacre-fichiers`, sur `std::fs` seul. Le binaire `nacre` les ajoute par
+`brush_shell::entry::ExtraBuiltins` ; `brush` ne les a pas.
+
+`brush-coreutils-builtins`, de l'amont, a été écarté pour deux raisons : il
+relance le binaire du shell pour chaque commande, ce que Terminal ne permet
+pas ; et ses commandes (uutils) ne se compilent pas pour Silex (essayé pour
+onze d'entre elles : `errno` et `filetime` ne connaissent pas la cible).
+
+- **Un seul fil** : une commande lit et écrit par morceaux de 16 Kio, et laisse
+  entre deux tourner le shell. Ce qu'une commande écrit dans un tuyau part avant
+  la suite (`sys::poll::wait_for_output`), et `^C` est entendu entre deux
+  morceaux.
+- **`^C`** est attendu dès avant le premier passage de la commande. Un travail
+  d'arrière-plan ne l'entend pas ; remis au premier plan par `fg`, il entend
+  ceux qui viennent ensuite, même occupé par une commande intégrée ou une
+  boucle. Si le terminal refuse le premier plan, `fg` échoue et le travail reste
+  en arrière-plan ; si c'est au lancement d'un programme du travail, ce
+  programme ne part pas et le shell continue d'entendre `^C` pour le reste. À
+  l'invite, le shell lit le clavier sur son seul fil : un travail d'arrière-plan
+  fait de commandes intégrées n'avance que pendant une commande.
+- **Clavier** (`cat`, `cat > note`) : une lecture du terminal ne s'interrompt
+  pas sous Silex. Les touches sont donc lues une à une, sans signaux ; l'écho,
+  la correction (retour arrière, `^U`), `^D` et `^C` sont faits par la commande.
+- **Un fichier est lu jusqu'à la taille qu'il avait à l'ouverture**, depuis sa
+  position s'il est redirigé : `cat f >> f`, `head < f >> f` finissent. Ce qui
+  arrive ensuite n'est pas lu. Un fichier que le système dit vide et qui se lit
+  pourtant est lu comme un flux, jusqu'à sa fin. Limite : l'entrée standard que
+  le shell lui-même a reçue d'un autre programme n'est pas reconnue comme
+  fichier, donc pas bornée.
+- **`tail`** d'un fichier, nommé ou redirigé, le lit depuis sa fin sans le
+  garder. D'un tube, il garde les lignes demandées, aussi longues
+  soient-elles ; faute de mémoire, il le dit et échoue.
+- **`head`** d'un fichier redirigé remet la position juste après ce qu'il a
+  écrit : `{ head -n 1; cat; } < f` rend tout `f`. D'un tube, ce qu'il a lu en
+  trop est perdu pour la suite.
+- **Noms refusés tels qu'ils sont écrits**, avant que le système les lise (la
+  std de Silex prend un nom vide pour le dossier courant, et `f/` pour `f`) :
+  par `rm` et comme source de `cp` et `mv`, le nom vide, `.` et tout nom fini
+  par `/` ; comme destination, le nom vide, et une fin en `/` ou `/.` après ce
+  qui n'est pas un dossier ; par `rmdir`, le nom vide et `.`.
+- **`..` refusé partout dans le nom** par `rm`, `rmdir`, `touch`, `cp` et `mv`
+  (source et destination) : la std de Silex lit `absent/../f` comme `f`, que
+  `absent` existe ou non. `cd` d'abord, ou un chemin absolu.
+- **Les refus valent par opérande** : `rm bon dossier` supprime `bon`, puis
+  refuse `dossier`. De même pour `rmdir`, `mkdir` et `touch`.
+- **`rm`** ne supprime que des fichiers ordinaires, avec ou sans `-f` ; un
+  dossier, un lien symbolique et `-r` sont refusés.
+- **`cp` et `mv`** prennent un seul fichier ordinaire, vers un nom qui n'existe
+  pas ou dans un dossier où son nom est libre (`.` compris). Ils refusent un
+  dossier, un lien symbolique (source ou destination), une destination qui
+  existe, plusieurs sources et, pour `cp`, `-r`. Le chemin des dossiers
+  traversés, lui, est résolu par le système.
+- **`cp`** crée sa destination neuve (`create_new`), avec sous Unix les droits
+  de la source. Il ne la supprime jamais : si la copie échoue, si la source
+  finit avant sa taille ou à `^C`, la copie incomplète reste, `cp` le dit
+  (`incomplete copy left at …`) et échoue. Une source de taille nulle qui se
+  lit pourtant est refusée.
+- **Entre la vérification et l'action**, un autre programme peut changer ce
+  que le nom désigne ; la std n'a pas d'opération qui fasse les deux d'un coup.
+  `mv` remplacerait un fichier créé à cet instant sous le nom de destination ;
+  `rm` supprimerait ce qui a pris la place du fichier vérifié ; `rmdir`, pour
+  qui la std de Silex vérifie puis supprime, de même.
+- **Pas encore** : `-r` et le remplacement d'une destination.
+- **`wc -w`** sépare les mots aux blancs ASCII, tabulation verticale comprise,
+  comme la locale C.
+- **Noms** : les caractères de commande d'un nom de fichier s'affichent `?`,
+  sauf par `*` et `echo`, qui les écrivent tels quels.
+- **`ls -l`** : type, lecture et écriture (`drw`), taille, date en temps
+  universel, nom. Silex n'a ni propriétaire, ni autres droits.
+- **`touch`** d'un fichier qui existe échoue : la std de Silex ne pose pas de
+  date (`Operation not supported`).
+- **`/dev/null`** n'existe que pour les redirections et `test` : `cat < /dev/null`
+  marche, `cat /dev/null` non.
+- **`ls ..` depuis `/`** échoue : pour le service de fichiers, `/..` n'existe
+  pas. `cd ..` y marche, le shell résout le chemin lui-même.
 
 ## 5. Ce que la configuration perd par rapport à brush complet
 
@@ -182,8 +271,8 @@ et les prérequis de `scripts/silex-run.sh` :
 |---|---|
 | `scripts/silex/construire.sh [check\|build\|clippy]` | `nacre` pour `x86_64-unknown-silex`, chaîne épinglée par Pyrite, `-Zbuild-std` ; la `getrandom` corrigée est donnée par `--config`, et `Cargo.lock` est remis tel qu'il était |
 | `scripts/silex/lancer.sh <arguments>` ou `--script <fichier>` | `nacre` sous QEMU, avec `std-enfant` de Pyrite comme programme externe |
-| `scripts/silex/essais.sh` | `-c 'echo bonjour'`, puis `essais/script.sh` : variables, `cd`, redirections, boucles, fonctions, `&&`/`||`, `export`, programme externe (arguments, environnement, dossier, entrée et sorties vers des fichiers, code de retour), commande absente (127), scripts imbriqués, noms du shell, signaux du shell à lui-même ; puis `essais/tubes.sh` : tubes avec des programmes, substitutions, `pipefail`, gros volumes ; `essais/etages.sh` : étages faits de commandes intégrées, sans fin ou sans lecteur, `read -t` ; `essais/fils.sh` : plus de travaux que de fils |
-| `scripts/silex/essais-tty.sh` | `^C` pendant un script non interactif (boucle, sous-shell, substitution, étage d'un tube) : arrêt avec 130, ou piège `INT` ; en interactif, abandon du reste de la ligne |
+| `scripts/silex/essais.sh` | `-c 'echo bonjour'`, puis `essais/script.sh` : variables, `cd`, redirections, boucles, fonctions, `&&`/`||`, `export`, programme externe (arguments, environnement, dossier, entrée et sorties vers des fichiers, code de retour), commande absente (127), scripts imbriqués, noms du shell, signaux du shell à lui-même ; puis `essais/tubes.sh` : tubes avec des programmes, substitutions, `pipefail`, gros volumes ; `essais/etages.sh` : étages faits de commandes intégrées, sans fin ou sans lecteur, `read -t` ; `essais/fichiers.sh` : commandes de fichiers, cas d'erreur compris, et tubes plus gros que la mémoire du shell ; `essais/conserve.sh` : ce que `rm`, `cp` et `mv` refusent, et `>>` sur le fichier lu ; `essais/fils.sh` : plus de travaux que de fils |
+| `scripts/silex/essais-tty.sh` | `^C` pendant un script non interactif (boucle, sous-shell, substitution, étage d'un tube) : arrêt avec 130, ou piège `INT` ; en interactif, abandon du reste de la ligne ; `ls` en colonnes, `cat` au clavier, `^C` pendant sa lecture et pendant un tube sans fin ; travail d'arrière-plan qui n'entend pas `^C`, puis l'entend après `fg` ; terminal qui refuse le premier plan |
 | `scripts/silex/compat.sh` | les cas de compatibilité de brush que bash mène sans outil externe, comparés à bash |
 | `scripts/silex/demo-tty.sh` | `nacre` interactif devant le faux terminal de Pyrite : invite, historique, `^C`, `^\`, `trap`, `kill`, `fg`, coprocessus, substitutions, réglages du terminal après un programme interrompu, `exec` |
 | `scripts/silex/verifie-premier-plan.sh`, `verifie-mentions.sh` | contrôles de sources (sans Pyrite) |
@@ -192,15 +281,16 @@ et les prérequis de `scripts/silex-run.sh` :
 
 Résultats de chaque version : voir `CHANGELOG-NACRE.md`.
 
-### Compatibilité (0.2.0) : 1636 cas sur 1674 comme bash
+### Compatibilité (0.3.0) : 1623 cas sur 1674 comme bash
 
 La suite prend les 1674 cas de brush que bash mène sans outil externe, sur les
 3097 vus. Le dossier de travail est neutralisé dans les deux sorties, et les
 chemins `/usr`, `/bin/sh`, `/etc/os-release`, que des cas supposent, sont
-créés vides sur le volume d'essai. Les 38 écarts :
+créés vides sur le volume d'essai. Les 51 écarts :
 
 | Nombre | Cas | Cause |
 |---|---|---|
+| 13 | `type ls`, `command -v cat`, `exec cat`, `ls -d`… | voulu : bash y mène ces cas sans outil et ne trouve ni `ls` ni `cat` ; ici ils sont intégrés |
 | 23 | `ulimit` | Silex n'a pas de limites de ressources par processus |
 | 8 | `kill` du shell par lui-même | bash meurt du signal ; ici le shell sort avec 128 + n, Silex n'ayant pas de mort par signal |
 | 2 | `type -a` d'une commande mise en mémoire par `hash -p` | écart de brush, le même sous Linux avec ce `PATH` sans outil |

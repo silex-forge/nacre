@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Essais de nacre sous Silex (QEMU) : `-c 'echo bonjour'`, puis les scripts de
 # scripts/silex/essais/ : script.sh, tubes.sh (tubes avec des programmes),
-# etages.sh (étages faits de commandes intégrées), fils.sh (plus de travaux que
-# de fils). Sortie et code de retour comparés. Un script passe par les
-# arguments du banc : 4092 octets au plus.
+# etages.sh (étages faits de commandes intégrées), fichiers.sh (commandes de
+# fichiers), conserve.sh (ce que `rm`, `cp` et `mv` refusent), fils.sh (plus de
+# travaux que de fils). Sortie et code de retour
+# comparés. Un script passe par les arguments du banc : 4092 octets au plus.
 # Usage : PYRITE=<dépôt de Pyrite> scripts/silex/essais.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,6 +29,9 @@ essai() {
 essai script 143
 essai tubes 0
 essai etages 0
+# Peu de mémoire : un tube ne doit pas y garder tout ce qui le traverse.
+PYRITE_QUOTA_ENFANT=$((40 << 20)) essai fichiers 0
+essai conserve 0
 # De la place pour une trentaine de programmes à la fois.
 export PYRITE_MEMOIRE=1024 PYRITE_RESERVE=450M PYRITE_QUOTA=400M PYRITE_QUOTA_ENFANT=$((350 << 20))
 essai fils 0

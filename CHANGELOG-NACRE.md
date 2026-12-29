@@ -3,6 +3,54 @@
 Versions du port de brush sur Silex (crate `nacre`). Le journal de brush
 lui-même est `CHANGELOG.md`, tenu par l'amont.
 
+## 0.3.0 — 2026-12-29 · « Lister, lire, ranger »
+
+- **Commandes de fichiers intégrées** (crate `nacre-fichiers`, aucune nouvelle
+  dépendance tierce du binaire) : `ls` (`-a`, `-l`, `-1`), `cat`, `cp`, `mv`, `rm`
+  (`-f`), `mkdir` (`-p`), `rmdir`, `touch`, `head` et `tail` (`-n`), `wc`
+  (`-l`, `-w`, `-c`), `stat`, `clear`. `help` les liste,
+  `help <nom>` les décrit. Le shell d'une fenêtre de Terminal ne peut lancer
+  aucun programme : elles tournent dans le shell même.
+- `ls` range les noms en colonnes à la largeur du terminal, un par ligne
+  ailleurs. Les caractères de commande d'un nom de fichier s'affichent `?`.
+- `cat > note` se tape au clavier : retour arrière, `^U`, `^D` pour finir,
+  `^C` pour abandonner.
+- `cat`, `head`, `tail` et `wc` lisent un fichier, nommé ou redirigé, jusqu'à la
+  taille qu'il avait à l'ouverture : `cat f >> f` finit. `head` laisse à la
+  commande suivante ce qu'il n'a pas écrit d'un fichier redirigé.
+- `cp` et `mv` prennent un seul fichier ordinaire, vers un nom neuf ou dans un
+  dossier (`.` compris) ; `rm` ne supprime que des fichiers ordinaires. Le
+  reste est refusé : dossier, lien symbolique, nom vide, barre finale trompeuse,
+  destination qui existe, et tout nom qui contient `..` (aussi par `rmdir` et
+  `touch`). Les refus valent par opérande : `rm bon dossier` supprime `bon`.
+- `cp` n'efface rien : une copie interrompue ou manquée reste, et il le dit.
+- **Pas encore** : `-r`, remplacement d'une destination (prévus en 0.4.0).
+- 60 Mo passent dans un tube entre commandes intégrées, dans un shell de 40 Mio.
+- **`^C`** n'arrête plus ce qu'une commande intégrée fait en arrière-plan ;
+  après `fg`, il arrête le travail, boucle ou commande intégrée comprises. Si le
+  terminal refuse le premier plan, `fg` échoue et le travail reste derrière.
+- `brush_shell::entry::run_on_shell_thread_with` et `ExtraBuiltins` : un shell
+  bâti sur brush ajoute ses commandes ; `run_on_shell_thread_as` et `brush` ne
+  changent pas.
+- Limites : `touch` d'un fichier qui existe échoue (« Operation not
+  supported ») ; `ls ..` depuis `/` échoue ; pas de `/dev/null` en argument ;
+  `tail` d'un tube garde en mémoire les lignes demandées. Si un autre programme
+  agit à l'instant même, `mv` peut remplacer un fichier qu'il vient de créer,
+  `rm` et `rmdir` supprimer ce qu'il vient de mettre à la place. Après `fg`, un
+  second `^C` peut être nécessaire, et un programme qui sort avec 130
+  interrompt la suite du travail. Détail : `docs/silex/port.md`, 4 et 4 bis.
+- Essayé sous QEMU 10.0 (Debian 13), noyau Basalte 0.35.0, std de Pyrite 0.23.2 :
+  `essais.sh` et `essais-tty.sh` verts avec et sans KVM,
+  `demo-tty.sh` avec KVM ; binaire `NACRE_TAILLE=z` (4 214 488 octets, 159 872
+  de plus que la 0.2.1) : `essais.sh`, `essais-tty.sh` et compatibilité avec
+  KVM. 1623 cas sur 1674 comme bash : les 38 écarts d'avant, et 13 cas qui
+  attendent que `ls` ou `cat` soient absents. Pas essayé dans une fenêtre de
+  Terminal de Silex.
+- Sur l'hôte (Debian 13, bash 5.2.37) : mise en forme et clippy (hôte et cible)
+  sans avertissement ; 8 cas de `brush-compat-tests` et
+  `suspend_program_while_background_jobs_wait` y échouent, à l'identique sur la
+  0.2.1.
+
 ## 0.2.1 — 2026-12-25 · « Les avis de licence accompagnent le binaire »
 
 - `LICENCES-TIERCES.txt` : nom, version, expression SPDX, dépôt et textes de

@@ -8,9 +8,9 @@ binaire s'appelle `nacre`.
 - **D'où il vient** : ce dépôt est un fork de brush (MIT, « Copyright (c) 2024
   reuben olinsky », fichier [`LICENSE`](LICENSE) gardé tel quel), à la révision
   amont `e998e37c`. Le port ajoute une plateforme `target_os = "silex"`
-  (`brush-core/src/sys/silex/`), la crate `nacre` et `scripts/silex/` ; les
-  autres plateformes de brush ne changent pas, et les versions de ses crates
-  non plus.
+  (`brush-core/src/sys/silex/`), les crates `nacre` et `nacre-fichiers`, et
+  `scripts/silex/` ; les autres plateformes de brush ne changent pas, et les
+  versions de ses crates non plus.
 - **Licences** : le binaire `nacre` lie statiquement des crates tierces et la
   bibliothèque standard de Rust ; leurs avis sont dans
   [`LICENCES-TIERCES.txt`](LICENCES-TIERCES.txt), à joindre à toute
@@ -21,7 +21,7 @@ binaire s'appelle `nacre`.
 - **Détail** : [`docs/silex/port.md`](docs/silex/port.md) (ce que brush demande
   au système, ce que Silex offre, construction, essais).
 
-## État sur Silex (0.2.1)
+## État sur Silex (0.3.0)
 
 Ce qui marche, essayé sous QEMU : `nacre -c`, scripts, variables, fonctions,
 `if`/`for`/`while`/`case`, arithmétique, redirections vers et depuis des
@@ -32,11 +32,38 @@ courant, code de retour), scripts qui lancent des scripts, `exec` (simulé) ; en
 interactif sur un terminal : invite, édition de ligne, historique en mémoire,
 `^C` (qui abandonne le reste de la ligne tapée), `trap`, travaux (`&`, `jobs`,
 `fg`, `kill`, `wait`). Les sous-shells et les étages d'un tube s'arrêtent aussi
-par `^C`. 1636 des 1674 cas de compatibilité de brush que bash mène sans outil
+par `^C`. 1623 des 1674 cas de compatibilité de brush que bash mène sans outil
 externe donnent le même résultat que bash (écarts : `docs/silex/port.md`).
 
-L'image de Silex n'a pas encore de commandes externes (`ls`, `cat`, `cp`…) :
-les tubes ont été essayés avec des programmes d'essai.
+**Commandes de fichiers intégrées** (crate `nacre-fichiers`, listées par
+`help`, détaillées par `help <nom>`), car le shell d'une fenêtre de
+Terminal ne lance aucun programme :
+
+| Commande | Options |
+|---|---|
+| `ls` | `-a`, `-l`, `-1` ; en colonnes au terminal, triée par nom |
+| `cat` | plusieurs fichiers, `-` pour l'entrée |
+| `rm` | `-f` ; fichiers ordinaires seulement |
+| `cp`, `mv` | aucune ; un fichier ordinaire, vers un nom neuf ou dans un dossier |
+| `mkdir`, `rmdir` | `mkdir -p` |
+| `touch`, `stat`, `clear` | aucune |
+| `head`, `tail` | `-n` |
+| `wc` | `-l`, `-w`, `-c` |
+
+Elles s'enchaînent par des tubes. `^C` les arrête au premier plan, y compris un
+travail que `fg` y a remis (un second `^C` peut alors être nécessaire, et un
+programme qui sort avec 130 interrompt la suite du travail). Pas encore : `-r`
+et le remplacement d'une destination ; `cp`, `mv` et `rm` les refusent, comme
+les dossiers, les liens symboliques et les noms qui contiennent `..`. Les refus
+valent par opérande : `rm bon dossier` supprime `bon`. `.` est accepté comme
+dossier de destination. Une copie interrompue ou manquée reste, et `cp` le dit.
+Si un autre programme agit à l'instant même, `mv` peut remplacer le fichier
+qu'il vient de créer, `rm` et `rmdir` supprimer ce qu'il vient de mettre à la
+place. Limites : `touch` crée un fichier mais ne change pas la date d'un fichier
+qui existe (le système ne le permet pas encore, la commande le dit) ; `ls ..`
+depuis `/` échoue ; les dates sont en temps universel. L'image n'a pas de
+commandes externes : les tubes avec des programmes ont été essayés avec des
+programmes d'essai.
 
 Ce qui ne marche pas encore :
 

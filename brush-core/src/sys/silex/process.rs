@@ -60,7 +60,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::Notify;
 
 use super::front::{Departure, Foreground, Launch};
-use super::signal::{INTERRUPT_GRACE, Signal};
+use super::signal::{INTERRUPT_GRACE, Mark, Signal};
 
 use crate::{
     ExecutionResult, ShellFd,
@@ -188,13 +188,14 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         ));
     }
 
+    let followed = Followed {
+        pid,
+        _departure: departure,
+    };
     let exited = async move {
         release_stages();
         let status = status.await.map_err(std::io::Error::other);
-        if let Some(pid) = pid {
-            forget(pid);
-        }
-        drop(departure);
+        drop(followed);
         let status = status??;
         // `^C` n'atteint que le groupe de premier plan, celui de la commande
         // (le terminal met tout enfant du meneur dans un groupe à lui). Le
@@ -202,7 +203,10 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         // ligne en cours), ou lancer son piège : comme bash, qui se tient
         // pour interrompu quand la commande qu'il attend meurt de `SIGINT`. Sous Silex cette mort est
         // une sortie avec 130, que rien ne distingue encore d'un `exit 130`.
-        if interrupts_shell && status.code() == Some(128 + Signal::SIGINT as i32) {
+        let interrupted = status.code() == Some(128 + Signal::SIGINT as i32);
+        // De même pour un travail que `fg` a mis au premier plan, et pour le
+        // shell qui l'attend.
+        if interrupted && (interrupts_shell || group.is_some_and(is_in_front)) {
             super::signal::raise_in_group(Signal::SIGINT);
         }
         let Some(_) = status.code() else {
@@ -230,7 +234,8 @@ fn place(command: LaunchRequest) -> std::io::Result<(Command, Placement, Leaving
             Leaving::Front(Arc::clone(front))
         }
         Placement::Front(..) | Placement::Behind => Leaving::Alone(None),
-        Placement::Job(_) | Placement::Shell => Leaving::Nothing,
+        Placement::Job(job) => Leaving::Job(*job),
+        Placement::Shell => Leaving::Nothing,
     };
     match &placement {
         Placement::Shell => {}
@@ -277,7 +282,25 @@ enum Leaving {
     Front(Arc<Foreground>),
     /// Seule dans un groupe neuf : le terminal en rend les places.
     Alone(Option<u32>),
+    /// Dans ce travail.
+    Job(ProcessId),
     Nothing,
+}
+
+/// Un enfant que le shell attend. L'attente finie ou abandonnée, il n'est plus
+/// suivi, puis son départ rend ce qui était compté, dans cet ordre : le
+/// travail ne doit plus le voir pour rendre le terminal.
+struct Followed {
+    pid: Option<ProcessId>,
+    _departure: Leaving,
+}
+
+impl Drop for Followed {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            forget(pid);
+        }
+    }
 }
 
 impl Drop for Leaving {
@@ -289,6 +312,7 @@ impl Drop for Leaving {
             Self::Alone(Some(tty)) => {
                 let _ = std::os::silex::tty::end_job(*tty);
             }
+            Self::Job(job) => job_command_left(*job),
             Self::Alone(None) | Self::Nothing => {}
         }
     }
@@ -329,9 +353,13 @@ struct Job {
     number: ProcessId,
     /// Le groupe du terminal, une fois son premier processus lancé.
     tty: Option<u32>,
-    /// Mis au premier plan (`fg`) avant d'avoir un groupe : son premier
-    /// processus le prendra.
+    /// Mis au premier plan (`fg`) sans processus vivant au terminal : le
+    /// prochain le prendra.
     wants_foreground: bool,
+    /// Les signaux venus avant que `fg` le mette au premier plan ; `None` en
+    /// arrière-plan. Au premier plan, `^C` est aussi pour ce que le shell y
+    /// fait lui-même (boucle, commandes intégrées).
+    front: Option<Mark>,
 }
 
 fn jobs() -> std::sync::MutexGuard<'static, Vec<Job>> {
@@ -346,6 +374,7 @@ pub(crate) fn new_group() -> ProcessId {
         number,
         tty: None,
         wants_foreground: false,
+        front: None,
     });
     number
 }
@@ -360,9 +389,18 @@ pub(crate) fn terminal_group(job: ProcessId) -> Option<u32> {
     jobs().iter().find(|j| j.number == job).and_then(|j| j.tty)
 }
 
-/// Met le travail `job` au premier plan : son groupe s'il en a un, sinon
-/// celui que son premier processus recevra (`fg` tapé avant qu'il parte).
+/// Met le travail `job` au premier plan : son groupe s'il a un processus
+/// vivant, sinon celui que son prochain processus recevra (`fg` tapé avant
+/// qu'il parte) ; d'ici là le shell garde le terminal, et entend `^C` pour ce
+/// que le travail fait en lui. Un shell qui ne mène pas la session n'a pas de
+/// premier plan à donner : il attend le travail, et entend `^C` pour lui.
+///
+/// Si le terminal refuse, le travail reste en arrière-plan. Un groupe qu'il ne
+/// connaît plus (`NotFound`) n'est pas un refus : son dernier processus vient
+/// de partir, et le suivant prendra le premier plan.
 pub(crate) fn job_to_foreground(job: ProcessId) -> std::io::Result<()> {
+    let alive = group_has_children(job);
+    let leader = std::os::silex::tty::is_leader();
     let group = {
         let mut jobs = jobs();
         let Some(entry) = jobs.iter_mut().find(|j| j.number == job) else {
@@ -371,15 +409,51 @@ pub(crate) fn job_to_foreground(job: ProcessId) -> std::io::Result<()> {
                 "pas de tel travail",
             ));
         };
-        entry.wants_foreground = entry.tty.is_none();
-        let tty = entry.tty;
+        let tty = entry.tty.filter(|_| alive && leader);
+        entry.wants_foreground = leader && tty.is_none();
+        entry.front = Some(Mark::now());
         drop(jobs);
         tty
     };
-    match group {
+    let given = match group {
         Some(group) => std::os::silex::tty::set_foreground(group),
         None => Ok(()),
+    };
+    match given {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(entry) = jobs().iter_mut().find(|j| j.number == job) {
+                entry.wants_foreground = true;
+            }
+            Ok(())
+        }
+        Err(e) => {
+            no_job_wants_foreground();
+            Err(e)
+        }
+        Ok(()) => Ok(()),
     }
+}
+
+/// Un lancement ou une attente du travail `job` a fini, quelle qu'en soit
+/// l'issue. Au premier plan et sans autre processus, le travail rend le
+/// terminal au shell, qui entend `^C` pour la suite ; son prochain processus
+/// le reprendra.
+fn job_command_left(job: ProcessId) {
+    if group_has_children(job) || !std::os::silex::tty::is_leader() {
+        return;
+    }
+    let in_front = jobs()
+        .iter_mut()
+        .find(|j| j.number == job && j.front.is_some())
+        .map(|entry| entry.wants_foreground = true);
+    if in_front.is_some() {
+        take_foreground_back();
+    }
+}
+
+/// `fg` a mis le travail `job` au premier plan.
+fn is_in_front(job: ProcessId) -> bool {
+    jobs().iter().any(|j| j.number == job && j.front.is_some())
 }
 
 /// Le prochain processus du travail `job` prend le premier plan avant de
@@ -395,6 +469,7 @@ fn takes_foreground(job: ProcessId) -> bool {
 pub(crate) fn no_job_wants_foreground() {
     for job in jobs().iter_mut() {
         job.wants_foreground = false;
+        job.front = None;
     }
 }
 
@@ -437,9 +512,32 @@ pub(crate) async fn in_job_group<F: Future>(group: ProcessId, job: F) -> F::Outp
     output
 }
 
-/// La commande en cours vient d'un travail d'arrière-plan.
-pub(crate) fn in_background_job() -> bool {
+/// La commande en cours vient d'un travail (`&`), même remis au premier plan.
+pub(crate) fn in_job() -> bool {
     JOB_GROUP.try_with(|_| ()).is_ok()
+}
+
+/// À qui sont les signaux du terminal, pour la commande en cours.
+pub(crate) enum Hearing {
+    /// Au shell, hors de tout travail : elle les entend.
+    Shell,
+    /// Son travail est en arrière-plan : aucun n'est pour elle.
+    Nothing,
+    /// `fg` a mis son travail au premier plan : ceux venus depuis.
+    Since(Mark),
+}
+
+/// Ce que la commande en cours entend maintenant ; `fg` peut le changer
+/// pendant qu'elle tourne.
+pub(crate) fn hearing() -> Hearing {
+    let Ok(job) = JOB_GROUP.try_with(|g| *g) else {
+        return Hearing::Shell;
+    };
+    let front = jobs()
+        .iter()
+        .find(|j| j.number == job)
+        .and_then(|j| j.front);
+    front.map_or(Hearing::Nothing, Hearing::Since)
 }
 
 /// Où une commande va au terminal.

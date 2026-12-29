@@ -2846,9 +2846,25 @@ dependencies = [
 
 [[package]]
 name = "nacre"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
+ "brush-core",
  "brush-shell",
+ "nacre-fichiers",
+]
+
+[[package]]
+name = "nacre-fichiers"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "brush-builtins",
+ "brush-core",
+ "brush-winnow-args-adapter",
+ "jiff 1.1.1",
+ "tempfile",
+ "tokio",
+ "winnow-args",
 ]
 
 [[package]]

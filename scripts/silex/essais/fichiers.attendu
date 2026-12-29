@@ -1,0 +1,67 @@
+Bienvenue.txt
+Documents
+Images
+tmp
+.
+..
+mkdir: cannot create directory 'a': File exists
+mkdir: cannot create directory 'x/y': No such file or directory
+mkdir: cannot create directory '': No such file or directory
+a
+b
+un
+deux mots
+un
+deux mots
+deux mots
+cat: a: Is a directory
+cat: absent: No such file or directory
+ 2  2  6 a/1
+ 1  2 10 a/2
+ 3  4 16 total
+2
+un
+un
+c
+n
+1
+2
+3
+0 a/3
+touch: cannot touch 'x/y': No such file or directory
+touch: cannot touch 'a/2': Operation not supported
+cat: /dev/null: No such file or directory
+rmdir: failed to remove 'b': Directory not empty
+rmdir: refusing '': empty name
+rmdir: refusing 'b/c/..': the name contains '..'
+drw 3 .
+drw 3 ..
+-rw 6 1
+-rw 10 2
+-rw 0 3
+  File: a/2
+  Type: regular file
+  Size: 10
+Access: read-write
+stat: cannot access 'absent': No such file or directory
+ligne 0
+ligne 1
+ligne 1998
+ligne 1999
+ligne 1999
+ 2000  4000 20890
+1336960 gros
+128000
+ligne 0
+60163200
+1336960 95790080
+quick
+ligne 1999
+ligne 1999
+100000
+head: error: `-n` needs a value
+usage: head [-n lines] [files ...]
+tail: error: invalid value `deux` for `-n`: invalid digit found in string
+usage: tail [-n lines] [files ...]
+ls: cannot access 'nacre-f': No such file or directory
+11

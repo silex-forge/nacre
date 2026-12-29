@@ -41,9 +41,10 @@ pub use crate::sys::stubs::signal::*;
 
 use std::os::silex::tty as term;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
+use super::process::Hearing;
 use crate::{
     ExecutionControlFlow, ExecutionParameters, ExecutionResult, error, extensions, sys, traps,
 };
@@ -176,8 +177,6 @@ static FOR_GROUP: [AtomicU32; NUMBERS] = [const { AtomicU32::new(0) }; NUMBERS];
 /// Ceux que le shell se lève à lui-même (`kill -TERM $$`), comptés de même :
 /// à lui seul, pas au sous-shell qui les lève.
 static FOR_SHELL: [AtomicU32; NUMBERS] = [const { AtomicU32::new(0) }; NUMBERS];
-/// Les `SIGINT` reçus, comptés (pour [`await_ctrl_c`]).
-static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
 /// Le shell de ce processus est interactif.
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 /// Les signaux que le shell lui-même (pas un sous-shell) a piégés, et ceux
@@ -202,12 +201,33 @@ pub(crate) struct Inbox {
     abandoned: Option<usize>,
 }
 
+/// Les comptes de signaux à un moment donné.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark {
+    group: [u32; NUMBERS],
+}
+
+impl Mark {
+    pub(crate) fn now() -> Self {
+        Self {
+            group: std::array::from_fn(|n| FOR_GROUP[n].load(Ordering::Acquire)),
+        }
+    }
+}
+
 impl Inbox {
+    /// Tient pour vu ce qui est venu avant `mark`.
+    fn skip_until(&mut self, mark: &Mark) {
+        for (seen, before) in self.group.iter_mut().zip(mark.group) {
+            *seen = (*seen).max(before);
+        }
+    }
+
     /// Ce qu'un sous-shell trouve en naissant : rien de ce qui est venu avant
     /// lui.
     pub(crate) fn for_subshell() -> Self {
         Self {
-            group: std::array::from_fn(|n| FOR_GROUP[n].load(Ordering::Acquire)),
+            group: Mark::now().group,
             ..Self::default()
         }
     }
@@ -267,9 +287,6 @@ fn note(counts: &[AtomicU32; NUMBERS], number: u32) {
     if let Some(count) = counts.get(number as usize) {
         count.fetch_add(1, Ordering::AcqRel);
     }
-    if number == Signal::SIGINT as u32 {
-        INTERRUPTS.fetch_add(1, Ordering::AcqRel);
-    }
 }
 
 /// Lève `signal` dans ce processus même (`kill -TERM $$`) : noté, traité
@@ -287,14 +304,27 @@ pub(crate) fn raise_in_group(signal: Signal) {
     wake().notify_waiters();
 }
 
-/// Attend un `^C` (un `SIGINT` venu après l'appel).
+/// Attend un `^C` (un `SIGINT` venu après l'appel). Il va au premier plan :
+/// un travail d'arrière-plan ne l'entend que si `fg` l'y a mis, même après
+/// l'appel, et seulement ceux venus depuis.
 pub async fn await_ctrl_c() -> std::io::Result<()> {
-    let seen = INTERRUPTS.load(Ordering::Acquire);
+    let start = interrupts();
+    let own = FOR_SHELL[Signal::SIGINT as usize].load(Ordering::Acquire);
     loop {
         let notified = wake().notified();
         let mut notified = std::pin::pin!(notified);
         notified.as_mut().enable();
-        if INTERRUPTS.load(Ordering::Acquire) != seen {
+        let heard = match super::process::hearing() {
+            Hearing::Shell => {
+                interrupts() != start
+                    || FOR_SHELL[Signal::SIGINT as usize].load(Ordering::Acquire) != own
+            }
+            Hearing::Nothing => false,
+            // Le même compte que celui des commandes suivantes du travail
+            // (`Inbox`) : elles ne peuvent pas entendre l'une sans l'autre.
+            Hearing::Since(mark) => interrupts() > start.max(mark.group[Signal::SIGINT as usize]),
+        };
+        if heard {
             return Ok(());
         }
         notified.await;
@@ -311,7 +341,7 @@ pub async fn await_ctrl_c() -> std::io::Result<()> {
 pub(crate) fn sync_actions(shell: &crate::Shell<impl extensions::ShellExtensions>) {
     // Les actions valent pour tout le processus : un travail d'arrière-plan
     // (une copie du shell, non interactive) n'y touche pas.
-    if !term::is_present() || super::process::in_background_job() {
+    if !term::is_present() || super::process::in_job() {
         return;
     }
     // Un processus dont le shell est interactif le reste : une copie non
@@ -402,8 +432,12 @@ pub(crate) async fn deliver_pending(
     }
     // Les signaux vont au shell de premier plan, pas à un travail
     // d'arrière-plan.
-    if super::process::in_background_job() {
-        return Ok(None);
+    match super::process::hearing() {
+        Hearing::Shell => {}
+        Hearing::Nothing => return Ok(None),
+        // Un travail remis au premier plan : ce qui est venu avant ne l'était
+        // pas pour lui.
+        Hearing::Since(mark) => shell.signals.skip_until(&mark),
     }
     sync_actions(shell);
     let subshell = shell.is_subshell();
